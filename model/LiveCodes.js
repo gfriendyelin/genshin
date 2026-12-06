@@ -8,6 +8,16 @@ const GAME_INFO = {
   bh3: { uid: '73565430', gid: '1' }
 }
 
+/**
+ * 是否配置了「官方前瞻直播码」来源。
+ * 目前只有 gs / sr / zzz / bh3；星布谷地（pet）暂无直播码，返回 false。
+ * 以后星布谷地开放直播码时，只需在上面的 GAME_INFO 增加 pet 的 uid/gid，
+ * 自动兑换会通过本函数自动开始抓取，无需再改 autoExchange 里的逻辑。
+ */
+export function hasLiveCodes (game) {
+  return Boolean(GAME_INFO[game])
+}
+
 // actId 短时缓存，避免每轮都翻官方帖子；有效期远小于一次前瞻码的有效期
 const ACT_CACHE_TTL = 60 * 60
 const TIMEOUT = 10_000
