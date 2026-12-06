@@ -78,7 +78,7 @@ export default class ExportLog extends base {
     } else if (yunzaiName == 'trss-yunzai') {
       yunzaiName = 'TRSS-Yunzai'
     } else {
-      yunzaiName = _.capitalize(yunzaiName)
+      yunzaiName = lodash.capitalize(yunzaiName)
     }
     let basic = {
       export_time: moment().format('YYYY-MM-DD HH:mm:ss'),

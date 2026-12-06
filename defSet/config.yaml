@@ -74,7 +74,7 @@ challenge: false
 autoExchangeEnable: false
 #是否允许自动兑换码来源中标记为未验证的码（默认true以保持现有行为；关闭后会跳过，星布谷地来源目前全部标记为未验证）
 autoExchangeAllowUnverified: true
-#自动兑换码源检测间隔，默认每5分钟；仅发现新码或到达重试时间时执行兑换（更改需要重启）
+#旧检测cron（已废弃，保留仅为兼容旧数据，不再用于实际调度）；实际检测时段请使用下方三个检测时间配置
 autoExchangeDetectTime: 0 */5 * * * ?
 #单个兑换码之间的间隔（毫秒），默认6000（6秒），会叠加±30%随机抖动，最终不低于5200ms，值越大越安全
 autoExchangeInterval: 6000
@@ -82,3 +82,22 @@ autoExchangeInterval: 6000
 autoExchangeConcurrency: 3
 #兑换结果汇总推送群（群号列表，配置后只发群，群消息按游戏和原因展示失败QQ；账号/兑换码明细私聊主人；留空则只推主人）
 autoExchangePushGroup: []
+
+#码源检测时段一（上午），格式HH:mm，固定北京时间Asia/Shanghai，每天仅该时段请求一次码源
+autoExchangeMorning: '10:30'
+#码源检测时段二（下午），三个时段必须各不相同
+autoExchangeAfternoon: '14:30'
+#码源检测时段三（晚间）
+autoExchangeEvening: '22:30'
+#每个账号/游戏/兑换码最大执行次数（首次+3次重试），默认4次
+autoExchangeMaxAttempts: 4
+#失败重试间隔（分钟），依次对应第1/2/3次重试，默认5,10,15；可写数组或逗号分隔字符串
+autoExchangeRetryIntervals: [5, 10, 15]
+#CK未绑定设备ID时自动生成并写回CK，默认true
+autoExchangeDeviceAutoGenerate: true
+#仅明确识别设备ID无效时才自动更换并写回CK，401/403/网络/风控不误判，默认true
+autoExchangeDeviceAutoReplace: true
+#单个任务允许自动更换设备ID的最大次数，默认1次；超过仍失败进入device_wait
+autoExchangeDeviceReplaceLimit: 1
+#device_wait账号的重新检查间隔（分钟），默认10分钟，只检查等待账号不扫描全部CK
+autoExchangeDeviceCheckInterval: 10
