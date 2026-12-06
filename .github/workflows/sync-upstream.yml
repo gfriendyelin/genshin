@@ -1,0 +1,130 @@
+name: Sync upstream
+
+# 定时把 kissnavel/genshin 的 master 合并进本仓库 master：
+# - 无冲突：自动合并并推送
+# - 只有白名单文件冲突：自动取上游版本后合并
+# - 其他冲突：中止合并，开 issue 等人工处理（绝不自动猜）
+
+on:
+  schedule:
+    - cron: '0 3 * * *' # 每天 03:00 UTC（北京时间 11:00）
+  workflow_dispatch:
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout master
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/kissnavel/genshin.git
+          git fetch upstream master
+
+      - name: Merge upstream (auto-resolve safe files)
+        id: merge
+        shell: bash
+        run: |
+          set -o pipefail
+
+          # 上游没有新提交时直接结束
+          if git merge-base --is-ancestor upstream/master HEAD; then
+            echo "已是最新，无需同步"
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
+            echo "noop=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git merge --no-edit upstream/master; then
+            echo "合并成功，无冲突"
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
+            echo "noop=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git diff --name-only --diff-filter=U > /tmp/conflicts.txt || true
+          echo "冲突文件："
+          cat /tmp/conflicts.txt
+
+          # 只自动处理“本仓库从未修改”的文件：直接取上游版本
+          AUTO_THEIRS=("model/CnCodes.js" "model/sign.js")
+          remaining=()
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            if printf '%s\n' "${AUTO_THEIRS[@]}" | grep -qxF "$f"; then
+              echo "自动取上游：$f"
+              git checkout --theirs -- "$f" 2>/dev/null || true
+              git add -- "$f"
+            else
+              remaining+=("$f")
+            fi
+          done < /tmp/conflicts.txt
+
+          if [ ${#remaining[@]} -eq 0 ]; then
+            git commit --no-edit
+            echo "白名单冲突已自动解决"
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
+            echo "noop=false" >> "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' "${remaining[@]}" > /tmp/remaining.txt
+            echo "需人工处理的冲突："
+            cat /tmp/remaining.txt
+            git merge --abort
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+            echo "noop=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Syntax check changed JS
+        if: steps.merge.outputs.conflict == 'false' && steps.merge.outputs.noop == 'false'
+        shell: bash
+        run: |
+          set -e
+          changed=$(git diff --name-only upstream/master HEAD -- '*.js' || true)
+          if [ -z "$changed" ]; then
+            echo "没有 JS 改动"
+            exit 0
+          fi
+          echo "$changed" | while IFS= read -r f; do
+            if [ -f "$f" ]; then
+              echo "check $f"
+              node --check "$f"
+            fi
+          done
+          echo "语法检查通过"
+
+      - name: Push master
+        if: steps.merge.outputs.conflict == 'false' && steps.merge.outputs.noop == 'false'
+        shell: bash
+        run: git push origin master
+
+      - name: Open or update conflict issue
+        if: steps.merge.outputs.conflict == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          title="上游同步冲突，需要手动处理"
+          files=$(cat /tmp/remaining.txt)
+          body=$(printf '自动合并 `upstream/master` 时发生冲突，已中止，master 未被改动。\n\n冲突文件：\n\n```\n%s\n```\n\n本地处理：\n\n```bash\ngit fetch upstream\ngit merge upstream/master\n```\n' "$files")
+          num=$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
