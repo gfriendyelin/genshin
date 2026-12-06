@@ -77,9 +77,19 @@ export default class apiTool {
           url: `${this.api.api}`,
           query: `gt=${data.gt}&challenge=${data.challenge}`
         },
+        // 自建 test_nine 的统一过码入口：v4 使用 captcha_id，可选 risk_type
+        test_nineV4: {
+          url: `${this.api.api}`,
+          query: `version=4&captcha_id=${encodeURIComponent(data.captchaId || '')}${data.riskType ? `&risk_type=${encodeURIComponent(data.riskType)}` : ''}`
+        },
         recognize: {
           url: `${this.api.api}`,
           config: `${this.api.key}&${this.api.query}&gt=${data.gt}&challenge=${data.challenge}`
+        },
+        // 星布谷地签到使用 Geetest v4，ttocr 的 v4 任务参数与 v3 不同
+        recognizeV4: {
+          url: `${this.api.api}`,
+          config: `${this.api.key}&gt=${encodeURIComponent(data.captchaId || '')}&itemid=${encodeURIComponent(this.api.itemidV4 || 488)}&referer=${encodeURIComponent(this.api.referer || 'https://act.mihoyo.com/')}${data.riskType ? `&ts_risktype=${encodeURIComponent(data.riskType)}` : ''}${this.api.query ? `&${this.api.query}` : ''}`
         },
         results: {
           url: `${this.api.resapi}`,
