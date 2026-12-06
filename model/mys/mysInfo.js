@@ -511,8 +511,8 @@ export default class MysInfo {
         if (res?.retcode !== 0 && res.retcode !== 10103) {
           let handler = this.e.runtime?.handler || {}
 
-          // 如果有注册的mys.req.err，调用
-          if (handler.has('mys.req.err')) {
+          // 如果有注册的mys.req.err，调用；自动兑换等场景传入的伪事件没有 runtime，handler 退化为空对象，需避免直接调用 .has 抛错
+          if (typeof handler.has === 'function' && handler.has('mys.req.err')) {
             logger.mark(`[米游社查询][uid:${this.uid}][qq:${this.userId}] 遇到验证码，尝试调用 Handler mys.req.err`)
             res = await handler.call('mys.req.err', this.e, { mysApi, type, res, data, mysInfo: this }) || res
           }
@@ -553,7 +553,7 @@ export default class MysInfo {
       let vali = new MysApi(mysApi.uid, mysApi.cookie, mysApi.option, '', '', 'all')
 
       let challenge_game = mysApi.game == 'zzz' ? '8' : mysApi.game == 'sr' ? '6' : '2'
-      let { deviceFp } = await getDeviceFp.Fp(mysApi.uid, mysApi.cookie, mysApi.game)
+      let { deviceFp } = await getDeviceFp.Fp(mysApi.uid, mysApi.cookie, mysApi.game, undefined, undefined, mysApi._device)
       let headers = { 'x-rpc-device_fp': deviceFp, 'x-rpc-challenge_game': challenge_game }
       let app_key = mysApi.game == 'zzz' ? 'game_record_zzz' : mysApi.game == 'sr' ? 'hkrpg_game_record' : ''
 

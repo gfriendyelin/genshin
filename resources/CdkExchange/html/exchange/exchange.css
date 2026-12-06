@@ -196,7 +196,11 @@ body {
 }
 
 .status-invalid,
-.status-failed {
+.status-failed,
+.status-ck_expired,
+.status-captcha,
+.status-not_eligible,
+.status-no_role {
   background: #dc3545;
   color: white;
   box-shadow: 0 2px 6px rgba(220, 53, 69, 0.4);

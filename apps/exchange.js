@@ -8,6 +8,8 @@ import MysInfo from '../model/mys/mysInfo.js'
 import NoteUser from '../model/mys/NoteUser.js'
 import CdkExchange from '../model/CdkExchange.js'
 import { getCnCodes } from '../model/CnCodes.js'
+import { getLiveCodes } from '../model/LiveCodes.js'
+import { classifyResult } from '../model/CdkStatus.js'
 
 const PENDING_CODES_TTL = 60 * 60 * 6
 const cnCodeReg = /^(#|\*|%|％|，|,)?(原神|星铁|崩铁|绝区零|星布(?:谷地)?)?国服可用兑换码$/
@@ -67,6 +69,7 @@ export class exchange extends plugin {
     }
 
     if (!codes.length) return this.e.reply(`${title}国服来源未列出可用兑换码\n来源：${url}`)
+
     let tips = [`来源：${url}`]
     if (unverified.length) tips.push(`有效状态待核实：${unverified.join('、')}`)
     tips.push(`可使用命令“${gametype}兑换码使用 兑换码”进行兑换`)
@@ -77,81 +80,48 @@ export class exchange extends plugin {
     let hoyo = this.e.msg.match('国际服')
     if (hoyo) return this.getHoyoCode()
     let reg = this.e.msg.match(/^(#|\*)?(原神|星铁|崩铁|崩三|崩坏三|崩坏3|绝区零)?(国服)?(直播|前瞻)?兑换码$/)
-    this.uid = '75276539'
-    this.gid = '2'
+    // 解析游戏：口径与原 getCode 的 uid/gid 判定一致，交给共享的 getLiveCodes 抓取
+    let game = 'gs'
+    let gid = '2'
     if (reg[1] == '*' || ['星铁', '崩铁'].includes(reg[2])) {
-      this.uid = '80823548'
-      this.gid = '6'
+      game = 'sr'
+      gid = '6'
     }
     if (['崩三', '崩坏三', '崩坏3'].includes(reg[2])) {
-      this.uid = '73565430'
-      this.gid = '1'
+      game = 'bh3'
+      gid = '1'
     }
     if (reg[2] == '绝区零') {
-      this.uid = '152039148'
-      this.gid = '8'
+      game = 'zzz'
+      gid = '8'
     }
-    this.now = parseInt(Date.now() / 1000)
-    let actid = await this.getActId()
-    let isBackupAct = false
-    if (!actid) {
-      actid = await this.getBackupActId()
-      isBackupAct = true
-    }
-    if (!actid) {
-      logger.info('[兑换码] 未获取到actId')
+
+    let result
+    try {
+      result = await getLiveCodes(game)
+    } catch (error) {
+      logger.warn(`[兑换码] ${game} 直播码获取失败：${error.message}`)
       return await this.reply('暂无前瞻直播资讯')
     }
-    
-    this.actId = actid
-
-    /** index info */
-    let index = await this.getData('index')
-    if (!index || !index.data) {
-      return true
-    }
-
-    if (index.data === null) {
-      return await this.reply(`错误：\n${index.message}`)
-    }
-
-    let index_data = index.data.live
-    let title = index_data['title']
-    this.code_ver = index_data['code_ver']
-    if (index_data.remain > 0) {
-      return await this.reply(`暂无${title}直播兑换码`, true)
-    }
-
-    let code = await this.getData('code')
-    let time
-    if (isBackupAct) {
-      time = await this.getTimeStamp()
-    } else {
-      time = this.deadline
-    }
-    if (!code || !code.data?.code_list) {
-      logger.info('[兑换码] 未获取到兑换码')
-      return true
-    }
-    let gametype = this.e.game == 'zzz' ? '%' : this.e.game == 'sr' ? '*' : '#'
-    let codes = code.data.code_list.map(val => val.code).filter(Boolean)
-
-    if (codes.length === 0) {
+    let { codes, title, deadline } = result || {}
+    if (!codes || codes.length === 0) {
       logger.info('[兑换码] 未获取到可用兑换码')
-      return await this.reply('暂无可用兑换码')
+      return await this.reply(title ? `暂无${title}直播兑换码` : '暂无前瞻直播资讯', true)
     }
 
-    let canRedeem = this.gid !== '1' && ['gs', 'sr', 'zzz'].includes(this.gameKey)
+    let gametype = game == 'zzz' ? '%' : game == 'sr' ? '*' : '#'
+    // bh3（gid=1）米游社网页接口不支持批量兑换，保持原逻辑排除
+    let canRedeem = gid !== '1' && ['gs', 'sr', 'zzz'].includes(game)
     let instructions = canRedeem ? [
       `可使用命令"${gametype}兑换码使用+(空格)+兑换码"进行兑换`,
       '若兑换失败，请尝试刷新cookie或重新绑定cookie'
     ] : ['请在游戏内输入兑换码领取奖励']
 
-    let img = await this.replyCodeList(codes, gametype, 'mys', [
-      `${title}-直播兑换码`,
-      `兑换码过期时间: \n${time}`,
-      ...instructions
-    ], [], canRedeem)
+    let titleLines = [`${title}-直播兑换码`]
+    if (deadline) titleLines.push(`兑换码过期时间: \n${deadline}`)
+    titleLines.push(...instructions)
+
+    let img = await this.replyCodeList(codes, gametype, 'mys', titleLines, [], canRedeem)
     return img
   }
 
@@ -226,30 +196,9 @@ export class exchange extends plugin {
 
   /** 将接口返回整理为图片需要的状态数据 */
   formatCdkResult(code, res) {
-    let retcode = Number(res?.retcode)
-    let message = String(res?.data?.msg || res?.data?.message || res?.message || '').replace(/\s+/g, ' ').trim()
-    let status = 'failed'
-    let statusText = '兑换失败'
-
-    if (retcode === 0) {
-      status = 'success'
-      statusText = '兑换成功'
-    } else if (MysApi.isLoginError(res)) {
-      status = 'failed'
-      statusText = 'CK失效'
-    } else if (/已(使用|兑换|领取)|重复领取|already\s*(used|redeemed)/i.test(message) || retcode === -2017) {
-      status = 'used'
-      statusText = '已兑换'
-    } else if (/过期|失效|expired/i.test(message) || [-2018, -2020].includes(retcode)) {
-      status = 'expired'
-      statusText = '已过期'
-    } else if (/不存在|无效|错误|格式|invalid/i.test(message) || [-2016, -2001, -2002].includes(retcode)) {
-      status = 'invalid'
-      statusText = '无效兑换码'
-    }
-
+    let { status, statusText, message, retcode, raw } = classifyResult(res)
     if (!message) message = statusText
-    return { code, status, statusText, message, retcode, raw: res || null }
+    return { code, status, statusText, message, retcode, raw }
   }
 
   buildTextResult(data) {
@@ -261,97 +210,6 @@ export class exchange extends plugin {
       lines.push(`${icon} ${result.code}：${result.statusText}${result.message && result.message !== result.statusText ? ` - ${result.message}` : ''}`)
     }
     return lines.join('\n')
-  }
-  async getData(type) {
-    let url = {
-      index: `https://api-takumi.mihoyo.com/event/miyolive/index`,
-      code: `https://api-takumi-static.mihoyo.com/event/miyolive/refreshCode?version=${this.code_ver}&time=${this.now}`,
-      actId: `https://bbs-api.mihoyo.com/painter/api/user_instant/list?offset=0&size=20&uid=${this.uid}`,
-      nav: `https://bbs-api.miyoushe.com/apihub/api/home/new?gids=${this.gid}&parts=1%2C3%2C4`
-    }
-
-    let response
-    try {
-      response = await fetch(url[type], {
-        method: 'get',
-        headers: {
-          'x-rpc-act_id': this.actId
-        }
-      })
-    } catch (error) {
-      logger.error(error.toString())
-      return false
-    }
-
-    if (!response.ok) {
-      logger.error(`[兑换码接口错误][${type}] ${response.status} ${response.statusText}`)
-      return false
-    }
-    const res = await response.json()
-    return res
-  }
-
-  // 获取 "act_id"
-  async getActId() {
-    let ret = await this.getData('actId')
-    if (ret.error || ret.retcode !== 0) {
-      return ''
-    }
-
-    for (const p of ret.data.list) {
-      // Not every posts have post.post
-      let post = p?.post?.post
-      if (!post) {
-        continue
-      }
-      let date = new Date(post.created_at * 1000)
-      if (this.uid == '80823548') {
-        date.setDate(date.getDate() + 1)
-        this.deadline = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()} 23:59:59`
-      } else if (this.uid == '73565430') {
-        date.setDate(date.getDate() + 5)
-        this.deadline = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()} 23:59:59`
-      } else if (this.uid == '152039148') {
-        date.setDate(date.getDate() + 1)
-        this.deadline = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()} 23:59:59`
-      } else {
-        date.setDate(date.getDate() + 5)
-        this.deadline = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()} 12:00:00`
-      }
-      let structured_content = post.structured_content
-      let result = structured_content.match(/{\"link\":\"https:\/\/webstatic.mihoyo.com\/bbs\/event\/live\/index.html\?act_id=(.*?)\\/)
-      if (result) {
-        return result[1]
-      }
-    }
-  }
-
-  async getBackupActId() {
-    const res = await this.getData('nav')
-    if (res.retcode !== 0) return null
-      const navMatch = res.data?.navigator?.find(item => 
-      item.name.match(/前瞻|特别节目/) && 
-      item.app_path.includes('act_id=')
-    )
-
-    if (navMatch) {
-      const actId = navMatch.app_path.match(/act_id=([a-zA-Z0-9]+)/)[1]
-      return actId
-    }
-  }
-  
-  async getTimeStamp(){
-    let code = await this.getData('code')
-    let timestamp = code.data.code_list[0].to_get_time
-    const date = new Date(timestamp * 1000)
-    const s = this.gid === '2'? 3 : (this.gid === '1' || this.gid === '6') ? 1 : 2 
-    date.setDate(date.getDate() + s)
-    const y = date.getFullYear()
-    const m = (date.getMonth() + 1).toString().padStart(2, '0')
-    const d = date.getDate().toString().padStart(2, '0')
-    const t = this.gid === '2' ? '12:00:00' : '23:59:59'
-    const time = `${y}-${m}-${d} ${t}`
-    return time
   }
 
   async getHoyoCode() {
@@ -494,6 +352,11 @@ export class exchange extends plugin {
     if (!mysInfo) return true
 
     let mysApi = new MysApi(mysInfo.uid, mysInfo.ckInfo.ck, { game, device: mysInfo.ckUser.device })
+
+    // 米游社网页兑换接口不认B服（渠道服）角色，直接提示游戏内兑换
+    if ((game === 'gs' && mysApi.server === 'cn_qd01') || (game === 'sr' && mysApi.server === 'prod_qd_cn')) {
+      return this.e.reply(`UID ${mysInfo.uid} 属于B服，米游社网页兑换接口不支持B服角色，请在游戏内「设置-账户-兑换码」兑换`)
+    }
 
     if (pending) {
       // server 由 MysApi.getServer() 推断，沿用 MysApi 的国服判断规则。

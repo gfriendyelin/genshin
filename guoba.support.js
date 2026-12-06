@@ -90,12 +90,73 @@ export function supportGuoba() {
         },
         {
           component: 'SOFT_GROUP_BEGIN',
+          label: '自动兑换码设置'
+        },
+        {
+          field: 'config.autoExchangeEnable',
+          label: '自动兑换码',
+          bottomHelpMessage: '是否开启自动兑换（仅国服；B服网页接口不支持，会自动跳过）。仅发现新码、到期重试或每30分钟账号补兑检查时才加载CK；首次运行只记录基线。失败最多尝试4次（首次+3次重试，间隔5/10/15分钟），耗尽后进入失败列表。',
+          component: 'Switch',
+        },
+        {
+          field: 'config.autoExchangeAllowUnverified',
+          label: '允许未验证兑换码',
+          bottomHelpMessage: '是否允许自动兑换码源中标记为未验证的码；默认开启以保持原有行为。关闭后会跳过这些码，注意星布谷地来源目前全部标记为未验证。',
+          component: 'Switch',
+        },
+        {
+          field: 'config.autoExchangeDetectTime',
+          label: '兑换码检测cron',
+          bottomHelpMessage: '轻量检测码源的定时表达式，默认每5分钟。检测仍需定期询问码源；只有发现新码、到期重试或每30分钟账号补兑检查时才加载CK并启动兑换任务。修改后需要重启。',
+          component: 'Input',
+          required: true,
+          componentProps: {
+            placeholder: '请输入定时表达式',
+          },
+        },
+        {
+          field: 'config.autoExchangeInterval',
+          label: '单码兑换间隔',
+          bottomHelpMessage: '单个兑换码之间的间隔（毫秒），默认6000，会叠加±30%随机抖动，最终不低于5200ms，值越大越安全',
+          component: 'InputNumber',
+          required: true,
+          componentProps: {
+            min: 5200,
+            placeholder: '请输入毫秒数（最低5200）',
+          },
+        },
+        {
+          field: 'config.autoExchangeConcurrency',
+          label: '账号并发数',
+          bottomHelpMessage: '同时处理的账号数（1-8，默认3）；越大扫描越快，但请求更密集',
+          component: 'InputNumber',
+          required: true,
+          componentProps: {
+            min: 1,
+            max: 8,
+            placeholder: '请输入1-8',
+          },
+        },
+        {
+          field: 'config.autoExchangePushGroup',
+          label: '兑换结果推送群',
+          bottomHelpMessage: '自动兑换结果汇总消息推送至群；群消息按游戏和原因展示失败QQ，主人会额外收到账号/兑换码明细；留空则只推送框架全局主人',
+          component: 'Select',
+          componentProps: {
+            allowAdd: true,
+            allowDel: true,
+            mode: 'multiple',
+            options: groupList
+          }
+        },
+        {
+          component: 'SOFT_GROUP_BEGIN',
           label: 'api设置'
         },
         {
           field: 'api.type',
           label: '使用的平台',
-          bottomHelpMessage: '0：test_nine；1：ttocr.com；2：2captcha.com',
+          bottomHelpMessage: '0：test_nine；1：ttocr.com；2：2captcha.com。星布谷地Geetest v4支持test_nine（需服务端支持version=4）和ttocr',
           component: 'InputNumber',
           required: true,
           componentProps: {
@@ -138,6 +199,24 @@ export function supportGuoba() {
           component: 'Input',
           componentProps: {
             placeholder: '例: referer=***',
+          },
+        },
+        {
+          field: 'api.itemidV4',
+          label: 'ttocr v4任务类型',
+          bottomHelpMessage: 'ttocr识别Geetest v4使用的itemid，星布谷地签到默认488',
+          component: 'Input',
+          componentProps: {
+            placeholder: '默认488',
+          },
+        },
+        {
+          field: 'api.referer',
+          label: 'ttocr v4页面地址',
+          bottomHelpMessage: 'ttocr识别Geetest v4使用的页面地址，星布谷地签到默认act.mihoyo.com',
+          component: 'Input',
+          componentProps: {
+            placeholder: 'https://act.mihoyo.com/',
           },
         },
         {
@@ -497,6 +576,36 @@ export function supportGuoba() {
           label: '自动签到群和QQ白名单',
           bottomHelpMessage: '(签到福利|社区)自动签到时是否同时开启群和QQ白名单，关闭则仅使用QQ白名单\n注意：部分适配器可能不支持群白名单',
           component: 'Switch',
+        },
+        {
+          field: 'white.QQ',
+          label: '自动签到QQ白名单',
+          bottomHelpMessage: '仅这些QQ参与(签到福利)自动签到；留空则不限制。也可用 #签到添加白名单+QQ 命令维护',
+          component: 'GTags',
+          componentProps: {
+            allowAdd: true,
+            allowDel: true,
+          },
+        },
+        {
+          field: 'white.bbsQQ',
+          label: '社区签到QQ白名单',
+          bottomHelpMessage: '仅这些QQ参与社区自动签到；留空则不限制。也可用 #签到添加白名单社区+QQ 命令维护',
+          component: 'GTags',
+          componentProps: {
+            allowAdd: true,
+            allowDel: true,
+          },
+        },
+        {
+          field: 'white.exQQ',
+          label: '社区签到米币+经验QQ',
+          bottomHelpMessage: '名单内QQ使用「米币+经验」签到模式，其余QQ为「米币」模式；也可用 #社区签到设置 命令维护',
+          component: 'GTags',
+          componentProps: {
+            allowAdd: true,
+            allowDel: true,
+          },
         },
         {
           field: 'white.Group',
