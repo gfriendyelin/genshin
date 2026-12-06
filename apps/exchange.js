@@ -98,7 +98,8 @@ export class exchange extends plugin {
 
     let result
     try {
-      result = await getLiveCodes(game)
+      // 手动查询忽略自动检测的失败冷却，保证用户主动查询能立即重试
+      result = await getLiveCodes(game, true)
     } catch (error) {
       logger.warn(`[兑换码] ${game} 直播码获取失败：${error.message}`)
       return await this.reply('暂无前瞻直播资讯')

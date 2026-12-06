@@ -21,11 +21,28 @@ export function hasLiveCodes (game) {
 // actId 短时缓存，避免每轮都翻官方帖子；有效期远小于一次前瞻码的有效期
 const ACT_CACHE_TTL = 60 * 60
 const TIMEOUT = 10_000
+// 读取失败（活动结束 / actId 失效 / 接口异常）后的短时缓存：
+// 10 分钟内不再请求该游戏的直播码，避免每 5 分钟检测都重复翻帖子。
+// 新节目最多延迟 10 分钟被发现，对按天有效的兑换码影响很小。
+const FAIL_CACHE_TTL = 10 * 60
 
 async function getJson (url, headers = {}) {
   let res = await fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT) })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return await res.json()
+}
+
+function failCacheKey (game) {
+  return `genshin:autoExchange:live_fail:${game}`
+}
+
+/** 记录一次失败，短时间内跳过该游戏，避免每轮检测重复请求 */
+async function markLiveFail (game) {
+  try {
+    await redis.set(failCacheKey(game), '1', { EX: FAIL_CACHE_TTL })
+  } catch (error) {
+    // Redis 不可用时忽略，不影响本次结果
+  }
 }
 
 /** 从官方前瞻节目帖子里找 actId，找不到再用首页导航兜底 */
@@ -112,11 +129,21 @@ function navDeadline (gid, toGetTime) {
  * deadline 为估算的兑换码过期时间（帖子发现路径用帖子发布时间，导航兜底路径用码可领取时间）；
  * 自动兑换不使用该字段，仅手动兑换展示。
  */
-export async function getLiveCodes (game) {
+export async function getLiveCodes (game, ignoreFailCache = false) {
   let info = GAME_INFO[game]
   if (!info) return { codes: [], title: '', deadline: '' }
 
   let cacheKey = `genshin:autoExchange:live_act:${game}`
+  try {
+    // 最近一次读取失败后的冷却期内直接返回，避免每轮重复请求；
+    // 手动查询时传 ignoreFailCache=true，保证用户主动查询能立即重试
+    if (!ignoreFailCache && await redis.get(failCacheKey(game))) {
+      return { codes: [], title: '', deadline: '' }
+    }
+  } catch (error) {
+    // 缓存不可用时继续正常流程
+  }
+
   let actId = ''
   try {
     actId = await redis.get(cacheKey) || ''
@@ -130,16 +157,25 @@ export async function getLiveCodes (game) {
       let result = await readLiveCodes(actId)
       return { codes: result.codes, title: result.title, deadline: result.toGetTime ? navDeadline(info.gid, result.toGetTime) : '' }
     } catch (error) {
-      // 缓存的 actId 可能已过期，清掉后重新发现
+      // actId 失效（活动结束 / 接口异常）：清掉 actId 并进入冷却，
+      // 避免每 5 分钟检测都重新翻帖子；冷却结束后再重新发现
       try {
         await redis.del(cacheKey)
       } catch (e) { /* ignore */ }
+      if (!ignoreFailCache) {
+        await markLiveFail(game)
+        throw error
+      }
+      // 手动查询：不进入冷却，继续向下重新发现 actId
     }
   }
 
   let found = await findActId(info)
   actId = found.actId
-  if (!actId) throw new Error('未找到前瞻节目 actId')
+  if (!actId) {
+    await markLiveFail(game)
+    throw new Error('未找到前瞻节目 actId')
+  }
 
   try {
     await redis.set(cacheKey, actId, { EX: ACT_CACHE_TTL })
@@ -147,7 +183,13 @@ export async function getLiveCodes (game) {
     // 缓存写入失败不影响本次结果
   }
 
-  let result = await readLiveCodes(actId)
+  let result
+  try {
+    result = await readLiveCodes(actId)
+  } catch (error) {
+    await markLiveFail(game)
+    throw error
+  }
   let deadline = found.createdAt
     ? postDeadline(info.gid, found.createdAt)
     : (result.toGetTime ? navDeadline(info.gid, result.toGetTime) : '')
