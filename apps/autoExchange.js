@@ -7,7 +7,7 @@ import MysApi from '../model/mys/mysApi.js'
 import MysInfo from '../model/mys/mysInfo.js'
 import MysUtil from '../model/mys/MysUtil.js'
 import { getCnCodes } from '../model/CnCodes.js'
-import { getLiveCodes } from '../model/LiveCodes.js'
+import { getLiveCodes, hasLiveCodes } from '../model/LiveCodes.js'
 import { sendSignTaskNotice } from '../model/SignTaskNotice.js'
 import { classifyResult, STATUS_TEXT } from '../model/CdkStatus.js'
 
@@ -320,7 +320,9 @@ export class autoExchange extends plugin {
         logger.warn(`[自动兑换码] ${GAME_NAME[game]} 国服兑换码获取失败：${error?.message || error}`)
       }
 
-      if (game !== 'pet') {
+      // 星布谷地暂无官方前瞻直播码，hasLiveCodes 会自动跳过；
+      // 以后在 LiveCodes.js 的 GAME_INFO 补上 pet 即可自动启用，无需改这里。
+      if (hasLiveCodes(game)) {
         try {
           let live = await getLiveCodes(game)
           if (live?.codes?.length) {
