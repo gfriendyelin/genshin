@@ -184,7 +184,7 @@ export default class Myspanel {
                                 let b = 0
                                 let times = val_.times + 1
                                 //去% ％
-                                if (val_.value.includes('%', '％')) {
+                                if (/[%％]/.test(val_.value)) {
                                     val_.value = Number(val_.value.replace(/%|％/g, '').trim()) / 100
                                 } else {
                                     val_.value = Number(val_.value)
@@ -297,7 +297,7 @@ export default class Myspanel {
             'avatars': {}
         }, oldmb
         if (fs.existsSync(path)) {
-            mb, oldmb = JSON.parse(fs.readFileSync(path, 'utf8'))
+            oldmb = JSON.parse(fs.readFileSync(path, 'utf8'))
         }
         data.data.avatar_list.map((v) => {
             //角色promote
@@ -519,7 +519,7 @@ export default class Myspanel {
                     for (let v_ of yq.properties) {
                         if (v_.is_preview) return
                         //去% ％
-                        if (v_.value.includes('%', '％')) {
+                        if (/[%％]/.test(v_.value)) {
                             v_.value = Number(v_.value.replace(/%|％/g, '').trim())
                         } else {
                             v_.value = Number(v_.value)

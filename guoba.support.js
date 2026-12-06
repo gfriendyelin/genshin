@@ -95,8 +95,93 @@ export function supportGuoba() {
         {
           field: 'config.autoExchangeEnable',
           label: '自动兑换码',
-          bottomHelpMessage: '是否开启自动兑换（仅国服；B服网页接口不支持，会自动跳过）。仅发现新码、到期重试或每30分钟账号补兑检查时才加载CK；首次运行只记录基线。失败最多尝试4次（首次+3次重试，间隔5/10/15分钟），耗尽后进入失败列表。',
+          bottomHelpMessage: '是否开启自动兑换（仅国服；B服网页接口不支持，会自动跳过）。每天仅在三个时段各检测一次码源；只有发现新兑换码或存在到期任务时才加载CK。每个账号、每个游戏、每个兑换码独立尝试，最多4次（首次+3次重试），耗尽后进入失败列表并保留原始兑换码，支持手动重试。',
           component: 'Switch',
+        },
+        {
+          field: 'config.autoExchangeMorning',
+          label: '上午检测时间',
+          bottomHelpMessage: '第一个码源检测时段，格式 HH:mm，默认 10:30。时区固定为北京时间（Asia/Shanghai），不依赖服务器系统时区；每天仅在该时段请求一次码源，重启后不会补做已错过的时段。三个时段必须各不相同。',
+          component: 'Input',
+          required: true,
+          componentProps: {
+            placeholder: '10:30',
+          },
+        },
+        {
+          field: 'config.autoExchangeAfternoon',
+          label: '下午检测时间',
+          bottomHelpMessage: '第二个码源检测时段，格式 HH:mm，默认 14:30。时区固定为北京时间（Asia/Shanghai），每天仅在该时段请求一次码源。',
+          component: 'Input',
+          required: true,
+          componentProps: {
+            placeholder: '14:30',
+          },
+        },
+        {
+          field: 'config.autoExchangeEvening',
+          label: '晚间检测时间',
+          bottomHelpMessage: '第三个码源检测时段，格式 HH:mm，默认 22:30。时区固定为北京时间（Asia/Shanghai），每天仅在该时段请求一次码源。',
+          component: 'Input',
+          required: true,
+          componentProps: {
+            placeholder: '22:30',
+          },
+        },
+        {
+          field: 'config.autoExchangeMaxAttempts',
+          label: '最大尝试次数',
+          bottomHelpMessage: '每个账号/游戏/兑换码的最大执行次数（首次+3次重试），默认4次。四次均失败后进入失败列表，不再自动无限重试。',
+          component: 'InputNumber',
+          required: true,
+          componentProps: {
+            min: 1,
+            placeholder: '4',
+          },
+        },
+        {
+          field: 'config.autoExchangeRetryIntervals',
+          label: '重试间隔（分钟）',
+          bottomHelpMessage: '失败后的重试间隔，单位分钟，用英文逗号分隔，默认 5,10,15：第1次失败后等5分钟、第2次等10分钟、第3次等15分钟。次数不足时按顺序取用。',
+          component: 'Input',
+          required: true,
+          componentProps: {
+            placeholder: '5,10,15',
+          },
+        },
+        {
+          field: 'config.autoExchangeDeviceAutoGenerate',
+          label: '设备ID自动生成',
+          bottomHelpMessage: 'CK 没有绑定设备ID时自动生成随机设备ID并写回CK，保证签到/兑换使用一致的设备信息；默认开启。',
+          component: 'Switch',
+        },
+        {
+          field: 'config.autoExchangeDeviceAutoReplace',
+          label: '设备ID自动更换',
+          bottomHelpMessage: '只有明确识别到设备ID无效的业务错误时才自动更换设备ID并写回CK，401/403/网络错误/风控不会误判；默认开启。',
+          component: 'Switch',
+        },
+        {
+          field: 'config.autoExchangeDeviceReplaceLimit',
+          label: '设备ID更换次数',
+          bottomHelpMessage: '单个任务允许自动更换设备ID的最大次数，默认1次。更换不消耗兑换次数；超过上限仍失败则进入 device_wait 状态，不再无限生成。',
+          component: 'InputNumber',
+          required: true,
+          componentProps: {
+            min: 0,
+            placeholder: '1',
+          },
+        },
+        {
+          field: 'config.autoExchangeDeviceCheckInterval',
+          label: '设备异常检查间隔',
+          bottomHelpMessage: 'device_wait 账号的重新检查间隔，单位分钟，默认10分钟。只检查 Redis 中处于设备等待状态的账号，不扫描全部CK；CK 更新后自动重新检查。',
+          component: 'InputNumber',
+          required: true,
+          componentProps: {
+            min: 1,
+            placeholder: '10',
+          },
         },
         {
           field: 'config.autoExchangeAllowUnverified',
@@ -106,12 +191,11 @@ export function supportGuoba() {
         },
         {
           field: 'config.autoExchangeDetectTime',
-          label: '兑换码检测cron',
-          bottomHelpMessage: '轻量检测码源的定时表达式，默认每5分钟。检测仍需定期询问码源；只有发现新码、到期重试或每30分钟账号补兑检查时才加载CK并启动兑换任务。修改后需要重启。',
+          label: '旧检测cron（已废弃）',
+          bottomHelpMessage: '旧版每5分钟检测配置已废弃，不再用于实际调度，仅为兼容旧数据保留；实际检测时段请使用上方的三个检测时间配置，无需修改此项。',
           component: 'Input',
-          required: true,
           componentProps: {
-            placeholder: '请输入定时表达式',
+            placeholder: '已废弃，无需修改',
           },
         },
         {
