@@ -1,10 +1,50 @@
 import Cfg from './model/Cfg.js'
 import _ from 'lodash'
 
+// 不同宿主/适配器保存群列表的位置不同：全局 Bot.gl、Bot.gml，或账号对象 Bot[uin].gl/gml。
+function listGroups () {
+  const groups = new Map()
+  const uins = Array.isArray(Bot?.uin) ? Bot.uin : [Bot?.uin]
+  const sources = []
+
+  for (const uin of uins) {
+    if (!uin) continue
+    sources.push([String(uin), Bot?.bots?.[uin] ?? Bot?.[uin]])
+  }
+  if (Bot?.gl) sources.push([String(Bot.uin ?? ''), { gl: Bot.gl }])
+  if (Bot?.gml) sources.push([String(Bot.uin ?? ''), { gml: Bot.gml }])
+
+  for (const [uin, account] of sources) {
+    const names = new Map()
+    const ids = new Set()
+    for (const group of account?.gl?.values?.() ?? []) {
+      const id = group?.group_id ?? group?.id
+      if (!id) continue
+      ids.add(String(id))
+      names.set(String(id), group?.group_name ?? group?.name ?? '')
+    }
+    for (const id of account?.gml?.keys?.() ?? []) ids.add(String(id))
+
+    for (const id of ids) {
+      const info = account?.gl?.get?.(id) ?? account?.gl?.get?.(Number(id))
+      const botId = String(info?.bot_id ?? info?.uin ?? uin ?? '')
+      if (!botId) continue
+      const key = `${botId}:${id}`
+      const name = names.get(id)
+      const prev = groups.get(key)
+      if (!prev || (name && !prev.name)) groups.set(key, { botId, id, name: name || prev?.name || '' })
+    }
+  }
+
+  return [...groups.values()].map(({ botId, id, name }) => ({
+    label: `${botId}-${name || id}-${id}`,
+    value: `${botId}:${id}`
+  }))
+}
+
 // 支持锅巴
 export function supportGuoba() {
-  let groupList = Array.from(Bot.gl.values())
-  groupList = groupList.map(item => item = { label: `${item.bot_id || Bot.uin}-${item.group_name}-${item.group_id}`, value: `${item.bot_id || Bot.uin}:${item.group_id}` })
+  const groupList = listGroups()
   return {
     // 插件信息，将会显示在前端页面
     // 如果你的插件没有在插件库里，那么需要填上补充信息
