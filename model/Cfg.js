@@ -88,7 +88,7 @@ class Cfg {
       if (config.whiteGroup && white.Group?.length > 0) {
         logger.mark('[自动签到]查询群白名单ck')
         let { cks } = await this.getcks(true)
-        const isGroupMember = createSignWhitelistMatcher(white.Group)
+        const isGroupMember = await createSignWhitelistMatcher(white.Group)
         for (const g of config.game) {
           for (const [i, ck] of Object.entries(cks[g])) {
             if (isGroupMember(ck.qq)) signck[g][i] = ck
@@ -264,7 +264,7 @@ class Cfg {
       if (config.whiteGroup && white.Group?.length > 0) {
         logger.mark('[社区自动签到]查询群白名单sk')
         let sks = await this.getsks(true, '', true)
-        const isGroupMember = createSignWhitelistMatcher(white.Group)
+        const isGroupMember = await createSignWhitelistMatcher(white.Group)
         for (const [i, sk] of Object.entries(sks)) {
           if (isGroupMember(sk.userId)) signSks[i] = sk
         }

@@ -88,7 +88,55 @@ export function isSignWhitelistGroup (groups, event) {
   })
 }
 
-export function createSignWhitelistMatcher (groups, { bot = globalThis.Bot, log = globalThis.logger } = {}) {
+function cachedMembers (account, botId, id) {
+  return scopedKeys(account, botId, id).map(key => {
+    const match = findKey(account.gml, key)
+    return match === undefined ? undefined : account.gml.get(match)
+  }).filter(map => typeof map?.has === 'function')
+}
+
+function toMemberMap (value) {
+  if (typeof value?.has === 'function' && typeof value?.get === 'function') return value.size ? value : undefined
+  const map = new Map()
+  for (const member of asList(value)) {
+    const id = textId(member?.user_id ?? member?.uid ?? member?.id ?? member?.uin)
+    if (id) map.set(id, member)
+  }
+  return map.size ? map : undefined
+}
+
+// 宿主的 gml 只在调用过群成员接口后才有数据，缓存缺失时按适配器能力主动拉取一次。
+async function loadMembers (account, botId, id) {
+  let members = cachedMembers(account, botId, id)
+  if (members.length) return members
+
+  const key = groupKey(account, botId, id) ?? pickerId(id)
+  let group
+  try {
+    group = typeof account.pickGroup === 'function' ? account.pickGroup(key) : undefined
+  } catch {
+    group = undefined
+  }
+  const getters = [
+    () => group?.getMemberMap?.(),
+    () => group?.getMemberList?.(),
+    () => account?.getGroupMemberList?.(key),
+    () => account?.getGroupMemberList?.(pickerId(id))
+  ]
+  for (const get of getters) {
+    try {
+      const map = toMemberMap(await get())
+      if (map) return [map]
+    } catch {
+      // 适配器没有该接口或不支持拉取时，继续尝试下一个。
+    }
+    members = cachedMembers(account, botId, id)
+    if (members.length) return members
+  }
+  return []
+}
+
+export async function createSignWhitelistMatcher (groups, { bot = globalThis.Bot, log = globalThis.logger } = {}) {
   const bots = new Map(accounts(bot, Array.isArray(bot?.uin)))
   const routes = []
   for (const target of asList(groups)) {
@@ -98,11 +146,8 @@ export function createSignWhitelistMatcher (groups, { bot = globalThis.Bot, log 
       const { preferred, id } = group
       const account = bots.get(preferred)
       if (!available(account)) throw new Error(`指定账号 ${preferred} 不可用`)
-      const members = scopedKeys(account, preferred, id).map(key => {
-        const match = findKey(account.gml, key)
-        return match === undefined ? undefined : account.gml.get(match)
-      }).filter(map => typeof map?.has === 'function')
-      if (!members.length) throw new Error('未找到该群的成员缓存')
+      const members = await loadMembers(account, preferred, id)
+      if (!members.length) throw new Error('未获取到该群的成员列表')
       routes.push({ account, botId: preferred, members })
     } catch (error) {
       log?.warn?.(`[genshin][签到群白名单] 群 ${target}：${error?.message ?? error}，已跳过`)
