@@ -23,11 +23,13 @@ function available (account) {
 function accounts (bot, multiple) {
   if (!bot) return []
   if (multiple) {
-    return bot.uin.map(id => [textId(id), bot.bots?.[id] ?? Object.getOwnPropertyDescriptor(bot, id)?.value])
+    return bot.uin.map(id => [textId(id), bot.bots?.[id] ?? bot[id] ?? Object.getOwnPropertyDescriptor(bot, id)?.value])
       .filter(([id, account]) => usableId(id) && account)
   }
   const id = textId(bot.uin || bot.self_id)
-  return id === 'stdin' ? [] : [[id, bot]]
+  // 部分适配器（如 NapCat 在 Miao-Yunzai 下的 Proxy 兼容层）把账号对象挂在 bot[uin] 上，
+  // 全局 bot 本身没有 sendApi 等方法，需要优先取账号对象。
+  return id === 'stdin' ? [] : [[id, bot.bots?.[id] ?? bot[id] ?? bot]]
 }
 
 function findFriend (account, userId) {
@@ -97,6 +99,8 @@ function cachedMembers (account, botId, id) {
 
 function toMemberMap (value) {
   if (typeof value?.has === 'function' && typeof value?.get === 'function') return value.size ? value : undefined
+  // sendApi 的返回通常是 { status, retcode, data }，成员数组在 data 里。
+  if (Array.isArray(value?.data)) value = value.data
   const map = new Map()
   for (const member of asList(value)) {
     const id = textId(member?.user_id ?? member?.uid ?? member?.id ?? member?.uin)
@@ -117,11 +121,16 @@ async function loadMembers (account, botId, id) {
   } catch {
     group = undefined
   }
+  const numericId = pickerId(id)
   const getters = [
+    // NapCat 等 OneBot 适配器：直接走协议 API，不依赖本地 gml 是否已建好该群的条目。
+    () => account?.sendApi?.('get_group_member_list', { group_id: numericId, no_cache: true }),
+    // 部分适配器只有 getMemberMap(true) 才会真正拉取。
+    () => group?.getMemberMap?.(true),
     () => group?.getMemberMap?.(),
     () => group?.getMemberList?.(),
     () => account?.getGroupMemberList?.(key),
-    () => account?.getGroupMemberList?.(pickerId(id))
+    () => account?.getGroupMemberList?.(numericId)
   ]
   for (const get of getters) {
     try {
