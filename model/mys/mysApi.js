@@ -832,6 +832,12 @@ export default class MysApi {
     }
 
     if (!response.ok) {
+      // 【安全合并·补回上游】useCdk 国服接口 429 时保留 HTTP 状态与冷却头，供兑换层限流续兑使用。
+      // 429 可能没有 JSON 响应体，直接把状态带出去，避免当成普通失败而丢失限流语义。
+      if (type === 'useCdk' && /cn_|_cn/.test(this.server) && response.status === 429) {
+        logger.warn(`[米游社接口][${type}][${this.uid}] HTTP 429 兑换接口限流`)
+        return { api: type, httpStatus: 429, retcode: null, retryAfter: response.headers?.get('retry-after') || '' }
+      }
       logger.error(`[米游社接口][${type}][${this.uid}] ${response.status} ${response.statusText}`)
       return false
     }

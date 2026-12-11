@@ -386,6 +386,8 @@ export default class MysInfo {
   }
 
   async checkCode (res, type, mysApi = {}, data = {}, isTask = false) {
+    // 【安全合并·补回上游】限流响应原样透传，交给兑换层识别为 rate_limited
+    if (res?.httpStatus === 429) return res
     let gametype = this.e.game == 'pet' ? '，' : this.e.game == 'zzz' ? '%' : this.e.game == 'sr' ? '*' : '#'
     this.mysButton = segment.button([
       { text: '米游社', link: 'https://miyoushe.com' },
@@ -508,6 +510,8 @@ export default class MysInfo {
           }
         }
 
+        // 【安全合并·补回上游】限流响应不再进入验证码/错误分支
+        if (res?.httpStatus === 429) return res
         if (res?.retcode !== 0 && res.retcode !== 10103) {
           let handler = this.e.runtime?.handler || {}
 
@@ -541,7 +545,8 @@ export default class MysInfo {
   async geetest(type, mysApi, data, retcode = 1034) {
     let api = Cfg.getConfig('api')
     let res = await mysApi.getData(type, data)
-    if (res?.retcode == 0 || (type == 'detail' && res?.retcode == -1002)) return res
+    // 【安全合并·补回上游】限流响应不进入打码流程
+    if (res?.httpStatus === 429 || res?.retcode == 0 || (type == 'detail' && res?.retcode == -1002)) return res
 
     return trackGeetest(mysApi, passed => this.runGeetest(type, mysApi, data, retcode, api, passed))
   }
@@ -615,6 +620,8 @@ export default class MysInfo {
           ...data
         })
       }
+      // 【安全合并·补回上游】限流响应原样透传，避免被伪装成打码失败
+      if (res?.httpStatus === 429) return res
       if (res?.retcode !== 0)
         return { "data": null, "message": "", "retcode": retcode }
 
