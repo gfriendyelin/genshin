@@ -1,6 +1,7 @@
 name: Sync upstream
 
 # 定时把 kissnavel/genshin 的 master 合并进本仓库 master：
+# - 上游修改了受保护文件（apps/exchange.js）：直接报错中止，防止自动合并
 # - 无冲突：自动合并并推送
 # - 只有白名单文件冲突：自动取上游版本后合并
 # - 其他冲突：中止合并，开 issue 等人工处理（绝不自动猜）
@@ -37,6 +38,31 @@ jobs:
           git remote add upstream https://github.com/kissnavel/genshin.git
           git fetch upstream master
 
+      - name: Check protected files in upstream
+        shell: bash
+        run: |
+          set -e
+          PROTECTED_FILES=("apps/exchange.js")
+          BASE=$(git merge-base HEAD upstream/master)
+
+          changed_protected=()
+          for f in "${PROTECTED_FILES[@]}"; do
+            if git diff --name-only "$BASE" upstream/master -- "$f" | grep -q .; then
+              changed_protected+=("$f")
+            fi
+          done
+
+          if [ ${#changed_protected[@]} -gt 0 ]; then
+            for f in "${changed_protected[@]}"; do
+              echo "::error file=$f::上游更新了受保护文件 $f，已中止同步以保护本地修改，请手动合并。"
+              echo "=== $f 上游变更提交 ==="
+              git log --oneline "$BASE"..upstream/master -- "$f"
+            done
+            exit 1
+          fi
+
+          echo "受保护文件在上游无更新，继续同步。"
+
       - name: Merge upstream (auto-resolve safe files)
         id: merge
         shell: bash
@@ -67,7 +93,7 @@ jobs:
           remaining=()
           while IFS= read -r f; do
             [ -z "$f" ] && continue
-            if printf '%s\n' "${AUTO_THEIRS[@]}" | grep -qxF "$f"; then
+            if printf '%s\n' "${AUTO_THEIRS[@]}" \vert{} grep -qxF "$f"; then
               echo "自动取上游：$f"
               git checkout --theirs -- "$f" 2>/dev/null || true
               git add -- "$f"
@@ -124,7 +150,3 @@ jobs:
           body=$(printf '自动合并 `upstream/master` 时发生冲突，已中止，master 未被改动。\n\n冲突文件：\n\n```\n%s\n```\n\n本地处理：\n\n```bash\ngit fetch upstream\ngit merge upstream/master\n```\n' "$files")
           num=$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number // empty')
           if [ -n "$num" ]; then
-            gh issue comment "$num" --body "$body"
-          else
-            gh issue create --title "$title" --body "$body"
-          fi
