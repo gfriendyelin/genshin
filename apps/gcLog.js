@@ -3,6 +3,7 @@ import fs from "node:fs"
 import GachaLog from "../model/gachaLog.js"
 import LogCount from "../model/logCount.js"
 import ExportLog from "../model/exportLog.js"
+import { getAttachment } from "../model/gachaFile.js"
 
 const _path = process.cwd() + "/plugins/genshin"
 
@@ -27,7 +28,7 @@ export class gcLog extends plugin {
           fnc: "getLog"
         },
         {
-          reg: "^#?(原神|星铁)?(强制)?导出记录(json)?(v2|v4)?$",
+          reg: "^#?(原神|星铁)?(强制)?导出记录(json)?(v2|v4(?:\\.2)?)?$",
           fnc: "exportLog"
         },
         {
@@ -121,28 +122,32 @@ export class gcLog extends plugin {
     if (this.e.isGroup && !this.e.msg.includes("强制")) {
       return this.reply(`建议私聊导出，若你确认要在此导出，请发送【${this.e.game === 'sr' ? '*' : '#'}强制导出记录】`, false, { at: true })
     }
-    if (this.e.msg.includes("v2")) {
-      this.e.uigfver = 'v2'
-    }else {
-      this.e.uigfver = 'v4'
-    }
+    this.e.uigfver = /v2$/i.test(this.e.msg) ? 'v2' : 'v4.2'
     return new ExportLog(this.e).exportJson()
   }
 
   logJson() {
     if (this.e.isGroup && !this.e.msg.includes("强制")) {
-      return this.reply(`建议私聊导入，若你确认要在此导入，请发送【${this.e.game === 'sr' ? '*' : '#'}强制导入记录】`, false, { at: true })
+      const prefix = this.e.isSr ? '*' : this.e.msg.includes('原神') ? '#原神' : '#'
+      return this.reply(`建议私聊导入，若你确认要在此导入，请发送【${prefix}强制导入记录】`, false, { at: true })
     }
-    
+
     this.setContext("logJsonFile")
-    return this.reply("请发送Json文件")
+    return this.reply("请发送抽卡记录 JSON 文件或下载直链（支持 UIGF v4.2）")
   }
 
-  async logJsonFile() {
-    if (!this.e.file && !/https?:\/\//.test(this.e.msg)) return false
+  async logJsonFile(command) {
+    // 上下文按用户保存，不能拿其他群或私聊发来的文件完成这次导入。
+    if (String(command?.group_id ?? '') !== String(this.e.group_id ?? '')) return 'continue'
+    if (command?.user_id != null && String(command.user_id) !== String(this.e.user_id)) return 'continue'
+    if (command?.self_id != null && String(command.self_id) !== String(this.e.self_id)) return 'continue'
+    const file = getAttachment(this.e)
+    if (!file && !/https?:\/\//i.test(this.e.msg)) return 'continue'
 
+    // 文件消息在游戏前缀解析前进入上下文，只有发起指令能指定目标游戏。
+    const game = command?.isSr || command?.msg?.includes('星铁') ? 'sr' : command?.msg?.includes('原神') ? 'gs' : undefined
     this.finish("logJsonFile")
-    await new ExportLog(this.e).logJson()
+    await new ExportLog(this.e).logJson(game, file)
 
     if (this.e.isGroup)
       this.reply("已收到文件，请撤回", false, { at: true })
