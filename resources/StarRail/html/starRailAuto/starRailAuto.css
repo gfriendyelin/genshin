@@ -1,0 +1,82 @@
+body,
+.container {
+  width: 500px;
+}
+
+.container {
+  padding: 18px 15px 12px;
+  background-color: #f5f6fb;
+}
+
+.sr-auto-pool {
+  width: 100%;
+  margin-bottom: 22px;
+}
+
+.sr-auto-pool:last-of-type {
+  margin-bottom: 10px;
+}
+
+.sr-auto-pool .head_box {
+  min-height: 82px;
+}
+
+.sr-auto-pool .tab_lable {
+  max-width: 430px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sr-auto-pool .data_line {
+  padding-left: 8px;
+}
+
+.sr-auto-pool .data_box {
+  padding-bottom: 10px;
+}
+
+.label_21 {
+  background-color: #b56bd6;
+}
+
+.label_22 {
+  background-color: #c18be0;
+}
+
+.card_list .item .role_img {
+  display: inline-block;
+  width: 70px;
+  height: 70px;
+  background-size: auto 100%;
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+.card_list .item .role_img.sr-empty-icon {
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  font-size: 30px;
+  color: #fff5d6;
+}
+
+.card_list .item .minimum {
+  z-index: 10;
+}
+
+.sr-more,
+.sr-empty {
+  padding: 12px 0 4px;
+  text-align: center;
+  font-size: 14px;
+  color: #7f858a;
+}
+
+.sr-footer {
+  padding: 12px 0 4px;
+  text-align: center;
+  font-size: 12px;
+  color: #8a93a6;
+  border-top: 1px solid #e3e6ef;
+}

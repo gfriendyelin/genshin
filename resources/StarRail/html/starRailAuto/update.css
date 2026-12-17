@@ -1,0 +1,128 @@
+body,
+.container {
+  width: 520px;
+}
+
+.container {
+  padding: 18px 15px 12px;
+  background-color: #f5f6fb;
+}
+
+.update-box {
+  width: 100%;
+}
+
+.update-box .head_box {
+  min-height: 82px;
+}
+
+.update-region {
+  background-color: #d4b98c;
+  color: #fff;
+  font-family: "tttgbnumber", sans-serif;
+  font-size: 12px;
+  padding: 2px 8px;
+}
+
+.update-section {
+  margin-top: 22px;
+  padding: 14px 12px 12px;
+}
+
+.update-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.update-badge {
+  flex: 0 0 auto;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+  color: #fff;
+}
+
+.update-badge.ok {
+  background: #2e8b57;
+}
+
+.update-badge.warn {
+  background: #c9932e;
+}
+
+.update-badge.danger {
+  background: #c0392b;
+}
+
+.update-headline {
+  font-size: 15px;
+  color: #333;
+  line-height: 1.4;
+}
+
+.update-detail {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #6f7788;
+}
+
+.pool-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.pool-chip {
+  flex: 1 1 calc(33.33% - 8px);
+  min-width: 140px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #fffaf0;
+  border: 1px solid #f0e2c4;
+}
+
+.pool-chip-name {
+  font-size: 14px;
+  color: #8a5f2b;
+  font-weight: 600;
+}
+
+.added-tag {
+  margin-left: 3px;
+  font-family: "tttgbnumber", sans-serif;
+  color: #c0392b;
+  font-size: 12px;
+}
+
+.pool-chip-line {
+  margin-top: 3px;
+  font-size: 12px;
+  color: #6f7788;
+}
+
+.added-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.added-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: #2e8b57;
+  background: #edf8f1;
+  border: 1px solid #cbe8d5;
+}
+
+.update-footer {
+  padding: 14px 0 4px;
+  text-align: center;
+  font-size: 12px;
+  color: #8a93a6;
+}

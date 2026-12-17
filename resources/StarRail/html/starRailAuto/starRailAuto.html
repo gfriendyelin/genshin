@@ -1,0 +1,68 @@
+{{extend genshinLayout}}
+
+{{block 'css'}}
+<link rel="stylesheet" type="text/css" href="{{_res_path}}html/gacha/gacha-log.css"/>
+<link rel="stylesheet" type="text/css" href="{{_res_path}}html/gacha/gacha-log-sr.css"/>
+<link rel="stylesheet" type="text/css" href="{{_res_path}}StarRail/html/starRailAuto/starRailAuto.css"/>
+{{/block}}
+
+{{block 'main'}}
+{{each pools pool}}
+<div class="info_box sr-auto-pool">
+  <div class="head_box">
+    <div class="id_text">ID: {{uid}}</div>
+    <h2 class="day_text">
+      {{pool.headText}}
+      <span class="label label_{{pool.type}}">{{pool.shortName}}池</span>
+    </h2>
+    <img class="starrail_logo" src="{{_res_path}}StarRail/img/other/logo.png"/>
+  </div>
+  <div class="data_box">
+    <div class="tab_lable">{{pool.name}}</div>
+    <div class="data_line">
+      <div class="data_line_item">
+        <div class="num">{{pool.fiveStarCount}}<span class="unit">个</span></div>
+        <div class="lable">五星</div>
+      </div>
+      <div class="data_line_item">
+        <div class="num">{{pool.totalDrawsNum}}<span class="unit">{{pool.totalDrawsUnit}}</span></div>
+        <div class="lable">累计抽数</div>
+      </div>
+      <div class="data_line_item">
+        <div class="num">{{pool.pity}}<span class="unit">抽</span></div>
+        <div class="lable">当前垫抽</div>
+      </div>
+      <div class="data_line_item">
+        <div class="num">{{pool.upCount}}<span class="unit">个</span></div>
+        <div class="lable">标记UP</div>
+      </div>
+    </div>
+    {{if pool.hasStars}}
+    <div class="card_list">
+      {{each pool.fiveStars star}}
+      <div class="item star5 {{star.tone}}">
+        {{if star.isUp}}
+        <span class="minimum">UP</span>
+        {{/if}}
+        {{if star.icon}}
+        <span class="role_img" style="background-image:url({{_miao_path}}{{star.icon}})"></span>
+        {{else if star.iconUrl}}
+        <span class="role_img" style="background-image:url({{star.iconUrl}})"></span>
+        {{else}}
+        <span class="role_img sr-empty-icon">★</span>
+        {{/if}}
+        <div class="num_name {{star.tone}}">{{star.gacha_count}}</div>
+      </div>
+      {{/each}}
+    </div>
+    {{if pool.more > 0}}
+    <div class="sr-more">…还有 {{pool.more}} 条五星记录未展示</div>
+    {{/if}}
+    {{else}}
+    <div class="sr-empty">暂无五星记录</div>
+    {{/if}}
+  </div>
+</div>
+{{/each}}
+<div class="sr-footer">数据来源：国服小程序五星汇总（非完整逐抽档案） · 最近更新 {{lastSuccessTime}}</div>
+{{/block}}

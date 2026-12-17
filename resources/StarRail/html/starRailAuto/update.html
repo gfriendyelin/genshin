@@ -1,0 +1,63 @@
+{{extend genshinLayout}}
+
+{{block 'css'}}
+<link rel="stylesheet" type="text/css" href="{{_res_path}}html/gacha/gacha-log.css"/>
+<link rel="stylesheet" type="text/css" href="{{_res_path}}html/gacha/gacha-log-sr.css"/>
+<link rel="stylesheet" type="text/css" href="{{_res_path}}StarRail/html/starRailAuto/update.css"/>
+{{/block}}
+
+{{block 'main'}}
+<div class="info_box update-box">
+  <div class="head_box">
+    <div class="id_text">ID: {{uid}}</div>
+    <h2 class="day_text">
+      星铁自动更新
+      <span class="label update-region">{{region}}</span>
+    </h2>
+    <img class="starrail_logo" src="{{_res_path}}StarRail/img/other/logo.png"/>
+  </div>
+
+  <div class="data_box update-section">
+    <div class="tab_lable">五星汇总</div>
+    <div class="update-head">
+      <span class="update-badge {{summary.tone}}">{{summary.status}}</span>
+      <span class="update-headline">{{summary.headline}}</span>
+    </div>
+    <div class="update-detail">{{summary.detail}}</div>
+    {{if summary.pools.length > 0}}
+    <div class="pool-grid">
+      {{each summary.pools p}}
+      <div class="pool-chip">
+        <div class="pool-chip-name">
+          {{p.shortName}}
+          {{if p.added > 0}}
+          <span class="added-tag">+{{p.added}}</span>
+          {{/if}}
+        </div>
+        <div class="pool-chip-line">五星 {{p.fiveStars}} 条</div>
+        <div class="pool-chip-line">{{p.drawsText}} · 垫抽 {{p.pity}}</div>
+      </div>
+      {{/each}}
+    </div>
+    {{/if}}
+  </div>
+
+  <div class="data_box update-section">
+    <div class="tab_lable">完整逐抽记录</div>
+    <div class="update-head">
+      <span class="update-badge {{history.tone}}">{{history.status}}</span>
+      <span class="update-headline">{{history.headline}}</span>
+    </div>
+    <div class="update-detail">{{history.detail}}</div>
+    {{if history.addedPools.length > 0}}
+    <div class="added-list">
+      {{each history.addedPools p}}
+      <span class="added-chip">{{p.shortName}} +{{p.added}}（共 {{p.total}} 条）</span>
+      {{/each}}
+    </div>
+    {{/if}}
+  </div>
+
+  <div class="update-footer">数据来源：国服小程序五星汇总 + 本地逐抽同步 · 汇总与逐抽互不混淆</div>
+</div>
+{{/block}}

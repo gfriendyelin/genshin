@@ -1,0 +1,91 @@
+{{extend genshinLayout}}
+
+{{block 'css'}}
+<link rel="stylesheet" type="text/css" href="{{_res_path}}html/gacha/gacha-log.css"/>
+<link rel="stylesheet" type="text/css" href="{{_res_path}}html/gacha/gacha-log-sr.css"/>
+<link rel="stylesheet" type="text/css" href="{{_res_path}}StarRail/html/starRailAuto/status.css"/>
+{{/block}}
+
+{{block 'main'}}
+<div class="info_box status-box">
+  <div class="head_box">
+    <div class="id_text">ID: {{uid}}</div>
+    <h2 class="day_text">
+      星铁自动状态
+      <span class="label status-region">{{region}}</span>
+    </h2>
+    <img class="starrail_logo" src="{{_res_path}}StarRail/img/other/logo.png"/>
+  </div>
+
+  <div class="data_box status-section">
+    <div class="tab_lable">五星汇总</div>
+    {{if summaryError}}
+    <div class="status-error">状态读取失败：{{summaryError}}</div>
+    {{else if !summary}}
+    <div class="status-empty">暂无汇总数据，请发送 *星铁自动更新</div>
+    {{else}}
+    <div class="status-grid">
+      <div class="status-cell">
+        <div class="cell-label">最近尝试</div>
+        <div class="cell-value">{{summary.lastAttemptTime}}</div>
+      </div>
+      <div class="status-cell">
+        <div class="cell-label">最近成功</div>
+        <div class="cell-value">{{summary.lastSuccessTime}}</div>
+      </div>
+      <div class="status-cell">
+        <div class="cell-label">最近结果</div>
+        <div class="cell-value">{{summary.lastResultText}}</div>
+      </div>
+      <div class="status-cell">
+        <div class="cell-label">最近错误</div>
+        <div class="cell-value {{summary.hasError ? 'danger' : 'ok'}}">{{summary.errorText}}</div>
+      </div>
+    </div>
+    {{if summaryPools.length > 0}}
+    <div class="pool-grid">
+      {{each summaryPools p}}
+      <div class="pool-chip">
+        <div class="pool-chip-name">{{p.shortName}}</div>
+        <div class="pool-chip-line">五星 {{p.fiveStarCount}} 条</div>
+        <div class="pool-chip-line">{{p.drawsText}} · 垫抽 {{p.pity}}</div>
+      </div>
+      {{/each}}
+    </div>
+    {{/if}}
+    {{/if}}
+  </div>
+
+  <div class="data_box status-section">
+    <div class="tab_lable">完整逐抽同步</div>
+    {{if historyError}}
+    <div class="status-error">状态读取失败：{{historyError}}</div>
+    {{else if !history}}
+    <div class="status-empty">暂无同步记录（需要先发送官方跃迁抽卡链接以缓存 AuthKey）</div>
+    {{else}}
+    <div class="status-grid">
+      <div class="status-cell">
+        <div class="cell-label">最近尝试</div>
+        <div class="cell-value">{{history.lastAttemptTime}}</div>
+      </div>
+      <div class="status-cell">
+        <div class="cell-label">最近成功</div>
+        <div class="cell-value">{{history.lastSuccessTime}}</div>
+      </div>
+      <div class="status-cell">
+        <div class="cell-label">最近结果</div>
+        <div class="cell-value">{{history.lastResultText}}</div>
+      </div>
+      <div class="status-cell">
+        <div class="cell-label">最近错误</div>
+        <div class="cell-value {{history.hasError ? 'danger' : 'ok'}}">{{history.errorText}}</div>
+      </div>
+    </div>
+    {{/if}}
+    <div class="authkey-line">当前缓存抽卡链接：<span class="{{authkeyPresent ? 'ok' : 'muted'}}">{{authkeyText}}</span></div>
+    <div class="status-note">逐抽同步仅复用官方跃迁链接中的 AuthKey，不会自动生成；链接约 24 小时有效，过期后需重新发送。</div>
+  </div>
+
+  <div class="status-footer">数据来源：国服小程序五星汇总 + 本地逐抽同步状态</div>
+</div>
+{{/block}}

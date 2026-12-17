@@ -1,0 +1,109 @@
+body,
+.container {
+  width: 520px;
+}
+
+.container {
+  padding: 18px 15px 12px;
+  background-color: #f5f6fb;
+}
+
+.help-box {
+  width: 100%;
+}
+
+.help-box .head_box {
+  min-height: 82px;
+}
+
+.help-box .help-section {
+  margin-top: 22px;
+  padding: 14px 12px 10px;
+}
+
+.help-cmd {
+  padding: 9px 4px;
+  border-bottom: 1px dashed #e3e6ef;
+}
+
+.help-cmd:last-child {
+  border-bottom: none;
+}
+
+.help-cmd-name {
+  font-family: "tttgbnumber", "HYWenHei-55W", sans-serif;
+  font-size: 17px;
+  color: #b98943;
+}
+
+.help-cmd-desc {
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: #555;
+}
+
+.help-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 7px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: #555;
+}
+
+.help-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: #d4b98c;
+}
+
+.help-pools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 6px 2px 2px;
+}
+
+.help-pool {
+  padding: 3px 11px;
+  border-radius: 999px;
+  font-size: 13px;
+  color: #8a5f2b;
+  background: #f6ecd9;
+  border: 1px solid #e7d3ad;
+}
+
+.help-tip {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #8a93a6;
+}
+
+.help-note {
+  position: relative;
+  margin-top: 7px;
+  padding-left: 14px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: #555;
+}
+
+.help-note::before {
+  content: "·";
+  position: absolute;
+  left: 3px;
+  color: #b98943;
+  font-weight: 700;
+}
+
+.help-footer {
+  padding: 14px 0 4px;
+  text-align: center;
+  font-size: 12px;
+  color: #8a93a6;
+}

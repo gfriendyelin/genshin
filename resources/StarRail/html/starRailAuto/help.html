@@ -1,0 +1,53 @@
+{{extend genshinLayout}}
+
+{{block 'css'}}
+<link rel="stylesheet" type="text/css" href="{{_res_path}}html/gacha/gacha-log.css"/>
+<link rel="stylesheet" type="text/css" href="{{_res_path}}html/gacha/gacha-log-sr.css"/>
+<link rel="stylesheet" type="text/css" href="{{_res_path}}StarRail/html/starRailAuto/help.css"/>
+{{/block}}
+
+{{block 'main'}}
+<div class="info_box help-box">
+  <div class="head_box">
+    <div class="id_text">星铁自动抽卡记录</div>
+    <h2 class="day_text">使用帮助</h2>
+    <img class="starrail_logo" src="{{_res_path}}StarRail/img/other/logo.png"/>
+  </div>
+
+  <div class="data_box help-section">
+    <div class="tab_lable">指令一览</div>
+    {{each commands item}}
+    <div class="help-cmd">
+      <div class="help-cmd-name">{{item.cmd}}</div>
+      <div class="help-cmd-desc">{{item.desc}}</div>
+    </div>
+    {{/each}}
+  </div>
+
+  <div class="data_box help-section">
+    <div class="tab_lable">使用前提</div>
+    {{each steps item}}
+    <div class="help-step"><span class="help-dot"></span><span>{{item}}</span></div>
+    {{/each}}
+  </div>
+
+  <div class="data_box help-section">
+    <div class="tab_lable">支持卡池</div>
+    <div class="help-pools">
+      {{each pools item}}
+      <span class="help-pool">{{item}}</span>
+      {{/each}}
+    </div>
+    <div class="help-tip">按卡池筛选示例：*星铁五星记录 角色</div>
+  </div>
+
+  <div class="data_box help-section">
+    <div class="tab_lable">数据说明</div>
+    {{each notes item}}
+    <div class="help-note">{{item}}</div>
+    {{/each}}
+  </div>
+
+  <div class="help-footer">仅支持星铁国服 · 原有手动链接 / UIGF / SRGF 功能不受影响</div>
+</div>
+{{/block}}
