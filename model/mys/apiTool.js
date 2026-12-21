@@ -1143,7 +1143,7 @@ export default class apiTool {
             }
           },
           account: {
-            url: 'https://api-takumi.mihoyo.com/common/badge/v1/login/account',
+            url: `${host}common/badge/v1/login/account`,
             body: {
               game_biz: 'hyg_cn',
               lang: 'zh-cn',
@@ -1152,7 +1152,7 @@ export default class apiTool {
             }
           },
           market_home: {
-            url: 'https://api-takumi.mihoyo.com/event/hyg_wet_market/shop/home',
+            url: `${host}event/hyg_wet_market/shop/home`,
             query: 'game_biz=hyg_cn&lang=zh-cn'
           },
           getFp: {
@@ -1268,6 +1268,19 @@ export default class apiTool {
       urlMap.gs.blueprintCompute.body = { lang: 'zh-cn', ...data.body }
       urlMap.gs.ys_ledger.url = `${hostRecord}event/ysledgeros/month_info`// 支持了国际服札记
       urlMap.gs.ys_ledger.query = `lang=zh-cn&month=${data.month}&uid=${this.uid}&region=${this.server}`
+    }
+    // 充值记录使用客服授权，不能复用抽卡 AuthKey 或改变抽卡接口的默认参数。
+    if (data.auth_appid === 'csc' && ['gs', 'sr', 'zzz'].includes(this.game)) {
+      const overseas = !/cn_|_cn/.test(this.server)
+      const game = { gs: 'hk4e', sr: 'hkrpg', zzz: 'nap' }[this.game]
+      urlMap[this.game][overseas ? 'AuthKeyByCookieToken' : 'AuthKey'] = {
+        url: overseas ? `${account_api_os}binding/api/genAuthKeyByCookieToken` : `${host}binding/api/genAuthKey`,
+        body: {
+          auth_appid: 'csc', game_biz: `${game}_${overseas ? 'global' : 'cn'}`,
+          game_uid: Number(this.uid), region: this.server
+        },
+        types: overseas ? 'getBySToken' : 'authkey'
+      }
     }
     return urlMap[this.game]
   }
