@@ -4,7 +4,6 @@
  */
 import plugin from '../../../lib/plugins/plugin.js'
 import NoteUser from '../model/mys/NoteUser.js'
-import MysUser from '../model/mys/MysUser.js'
 import MysApi from '../model/mys/mysApi.js'
 import GachaLog from '../model/gachaLog.js'
 import { getSavedSummary, syncSummary } from '../model/starRailAuto/sync.js'
@@ -24,7 +23,7 @@ export class starRailAutoGacha extends plugin {
       priority: 300,
       rule: [
         {
-          reg: /^[*＊#]?星铁自动(更新|同步)$/,
+          reg: /^[*＊#]?星铁自动(更新|同步)(?:\s*全量)?$/,
           fnc: 'autoUpdate'
         },
         {
@@ -32,7 +31,7 @@ export class starRailAutoGacha extends plugin {
           fnc: 'fiveStarList'
         },
         {
-          reg: /^[*＊#]?星铁自动状态$/,
+          reg: /^[*＊#]?星铁自动状态(?:\s*\d+)?$/,
           fnc: 'autoStatus'
         },
         {
@@ -50,37 +49,35 @@ export class starRailAutoGacha extends plugin {
     }
   }
 
-  /** 解析当前用户已绑定的星铁 UID 与本人 Cookie，不回复消息。 */
-  async resolveAccount() {
+  /** 读档按发送者分目录。只有联网更新才要求该角色属于当前绑定的账号。 */
+  async resolveAccount({ localOnly = false } = {}) {
     this.prepareContext()
-    const e = this.e
-    const explicit = String(e.msg || '').match(/([125]\d{8})/)?.[1]
+    const ids = String(this.e.msg || '').match(/\d+/g) || []
+    if (ids.length > 1 || (ids.length && !/^[125]\d{8}$/.test(ids[0]))) {
+      return { error: '请指定一个完整的星铁国服 UID（1、2 或 5 开头的 9 位数字）。' }
+    }
     let note
     try {
-      note = await NoteUser.create(e)
+      note = await NoteUser.create(this.e)
     } catch (error) {
-      return { error: `读取用户绑定失败：${sanitizeError(error)}` }
+      if (!localOnly || !ids.length) return { error: `读取用户绑定失败：${sanitizeError(error)}` }
     }
-    const uid = String(explicit || note?.getUid('sr') || '')
+    const uid = String(ids[0] || note?.getUid('sr') || '')
     if (!uid) {
-      return { error: '尚未绑定星铁 UID，请先发送 *绑定uid 绑定角色。' }
+      return { error: localOnly ? '请在指令后指定本人星铁国服 UID。' : '请先绑定星铁国服角色。' }
     }
-    let region
     try {
-      region = resolveRegion(uid)
+      const region = resolveRegion(uid)
+      const data = note?.getUidData(uid, 'sr')
+      const owner = data?.type === 'ck' ? note.mysUsers?.[data.ltuid || data.ltuid_v2] : null
+      const ckUser = owner?.ck && owner.ownUid(uid, 'sr') ? owner : null
+      if (!localOnly && !ckUser) {
+        return { error: `UID ${uid} 未绑定到你的米游社账号，请私聊发送 *扫码登录 并切换到本人角色。` }
+      }
+      return { uid, region, ckUser }
     } catch (error) {
       return { error: sanitizeError(error) }
     }
-    let ckUser = null
-    try {
-      ckUser = await MysUser.getByQueryUid(uid, 'sr', true)
-    } catch (error) {
-      return { error: `读取 Cookie 失败：${sanitizeError(error)}` }
-    }
-    if (!ckUser?.ck) {
-      return { error: `UID ${uid} 尚未绑定可用的米游社 Cookie，请先发送 *扫码登录 并绑定该星铁角色。` }
-    }
-    return { uid, region, ckUser }
   }
 
   runSync(account) {
@@ -122,6 +119,7 @@ export class starRailAutoGacha extends plugin {
           userId: String(this.e.user_id),
           uid: account.uid,
           authkey,
+          full: /全量$/.test(this.e.msg),
           baseDir: BASE_DIR
         })
       : {
@@ -168,6 +166,7 @@ export class starRailAutoGacha extends plugin {
 
   historyFailureHint(code) {
     return {
+      UID_MISMATCH: '抽卡链接与当前角色不匹配，请检查角色后重新发送本人链接。',
       AUTHKEY_EXPIRED: '抽卡链接已失效，请重新进入游戏复制新的官方跃迁链接并发送。',
       NETWORK: '网络异常，请稍后重试。',
       RATE_LIMITED: '接口请求过于频繁，请稍后再试。',
@@ -326,14 +325,8 @@ export class starRailAutoGacha extends plugin {
       return lines.join('\n')
     }
     lines.push(`更新失败：${result.message || '未知错误'}${result.retcode != null ? `（retcode ${result.retcode}）` : ''}`)
-    const hints = {
-      AUTHKEY_EXPIRED: '抽卡链接已失效，请重新进入游戏复制新的官方跃迁链接并发送。',
-      NETWORK: '网络异常，请稍后重试。',
-      RATE_LIMITED: '接口请求过于频繁，请稍后再试。',
-      STORE_CORRUPT: '本地逐抽记录文件异常，已停止覆盖该卡池，请检查文件内容。',
-      STORE_ERROR: '本地逐抽记录写入失败，请检查磁盘状态。'
-    }
-    if (hints[result.code]) lines.push(hints[result.code])
+    const hint = this.historyFailureHint(result.code)
+    if (hint) lines.push(hint)
     if (result.added > 0) {
       lines.push(`已保存本次已获取的新增逐抽记录：${result.added} 条`)
       appendAdded()
@@ -384,7 +377,7 @@ export class starRailAutoGacha extends plugin {
   }
 
   async autoStatus() {
-    const account = await this.resolveAccount()
+    const account = await this.resolveAccount({ localOnly: true })
     if (account.error) return this.e.reply(account.error)
     const userId = String(this.e.user_id)
     let doc = null
@@ -401,11 +394,11 @@ export class starRailAutoGacha extends plugin {
     } catch (error) {
       historyError = sanitizeError(error)
     }
-    let authkeyPresent = false
-    try {
-      authkeyPresent = Boolean(await redis.get(`${AUTHKEY_REDIS_PREFIX}${account.uid}`))
-    } catch {
-      authkeyPresent = false
+    let authkeyPresent = null
+    if (account.ckUser) {
+      try {
+        authkeyPresent = Boolean(await redis.get(`${AUTHKEY_REDIS_PREFIX}${account.uid}`))
+      } catch { /* 缓存不可用时仍可显示个人存档 */ }
     }
 
     /** 优先渲染状态图片；失败回退文本。 */
@@ -468,7 +461,7 @@ export class starRailAutoGacha extends plugin {
         lines.push('最近错误：无')
       }
     }
-    lines.push(`当前缓存抽卡链接：${authkeyPresent ? '有（过期后需重新发送官方链接）' : '无'}`)
+    lines.push(`当前缓存抽卡链接：${authkeyPresent === null ? '未检查' : authkeyPresent ? '有（过期后需重新发送官方链接）' : '无'}`)
     lines.push('说明：逐抽同步仅复用已有官方链接的 AuthKey，不会自动生成 AuthKey。')
     return this.e.reply(lines.join('\n'))
   }
@@ -513,8 +506,8 @@ export class starRailAutoGacha extends plugin {
       historyError: historyError || '',
       history: this.buildStatusBlock(historyDoc),
       authkeyPresent,
-      authkeyText: authkeyPresent
-        ? '有（约 24 小时有效，过期后需重新发送官方链接）'
+      authkeyText: authkeyPresent === null ? '未检查' : authkeyPresent
+        ? '有缓存，链接可能提前失效，过期后请重新发送'
         : '无（需发送官方跃迁链接）'
     }
   }
@@ -615,7 +608,7 @@ export class starRailAutoGacha extends plugin {
   }
 
   async fiveStarList() {
-    const account = await this.resolveAccount()
+    const account = await this.resolveAccount({ localOnly: true })
     if (account.error) return this.e.reply(account.error)
     let doc
     try {
@@ -685,11 +678,15 @@ export class starRailAutoGacha extends plugin {
           desc: '更新国服小程序五星汇总与垫抽；若已缓存有效抽卡链接，同时增量更新六池完整逐抽'
         },
         {
+          cmd: '*星铁自动更新 全量',
+          desc: '有缺页时使用。补查官方仍可返回的逐抽记录，保留已导入的历史记录。'
+        },
+        {
           cmd: '*星铁五星记录 [卡池] [UID]',
           desc: '查看星铁五星记录与卡池统计图片；可指定 角色 / 光锥 / 角色联动 / 光锥联动 / 常驻 / 新手'
         },
         {
-          cmd: '*星铁自动状态',
+          cmd: '*星铁自动状态 [UID]',
           desc: '查看五星汇总与完整逐抽的最近更新结果、错误与缓存链接状态'
         },
         {
@@ -706,7 +703,7 @@ export class starRailAutoGacha extends plugin {
       pools: ['角色', '光锥', '角色联动', '光锥联动', '常驻', '新手'],
       notes: [
         '五星汇总来自国服小程序，包含五星与垫抽，不是完整逐抽记录。',
-        '完整逐抽复用官方跃迁链接中的 AuthKey，约 24 小时有效；本功能不会自动生成 AuthKey，链接失效后需重新发送。',
+        '完整逐抽使用本人官方跃迁链接。缓存保留 24 小时，链接可能提前失效，届时请重新发送。',
         '完整逐抽仍保存在原 srJson 目录，继续兼容 UIGF / SRGF 导出、导入与原有手动链接功能。',
         '联动池接口未返回卡池统计时，累计抽数显示“累计未知”，不代表 0 抽。'
       ]
@@ -729,12 +726,13 @@ export class starRailAutoGacha extends plugin {
       '星铁国服自动抽卡记录（五星汇总 + 完整逐抽增量同步）',
       '*星铁自动更新 — 更新国服小程序五星汇总；若已缓存有效抽卡链接，同时增量更新六池完整逐抽',
       '*星铁五星记录 [卡池] [UID] — 查看已保存的五星记录与卡池统计',
-      '*星铁自动状态 — 查看汇总与逐抽最近更新状态和错误',
+      '*星铁自动更新 全量 — 尝试补回官方仍可查询的缺页，保留已有记录',
+      '*星铁自动状态 [UID] — 查看汇总与逐抽最近更新状态和错误',
       '*星铁自动帮助 — 查看本说明',
       '',
       '说明：',
       '1. 五星汇总来自国服小程序，不是完整逐抽记录。',
-      '2. 需要先绑定星铁 UID 并登录米游社 Cookie（*扫码登录）。',
+      '2. 联网更新需要绑定本人星铁角色。查看个人存档可直接指定 UID。',
       '3. 完整逐抽更新复用官方跃迁链接中的 AuthKey（发送带 authkey 的链接后缓存 24 小时），本功能不会自动生成 AuthKey；链接失效后需重新发送。',
       '4. 完整逐抽记录仍保存在原 srJson 目录，继续兼容 UIGF/SRGF 导出与原有导入、手动链接功能。'
     ].join('\n'))
