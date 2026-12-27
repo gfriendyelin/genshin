@@ -1,4 +1,5 @@
 import Cfg from './model/Cfg.js'
+import { getGenshinConfig, saveExtra } from './model/GenshinExtras.js'
 import _ from 'lodash'
 
 // 不同宿主/适配器保存群列表的位置不同：全局 Bot.gl、Bot.gml，或账号对象 Bot[uin].gl/gml。
@@ -75,6 +76,15 @@ export function supportGuoba() {
           label: '插件设置'
         },
         {
+          field: 'config.menuTheme',
+          label: '功能菜单背景',
+          bottomHelpMessage: '发送 #genshin菜单 打开。可在指令后加 可莉 或 希格雯 临时预览另一种主题。',
+          component: 'Select',
+          componentProps: {
+            options: [{ label: '希格雯', value: 'sigewinne' }, { label: '可莉', value: 'klee' }]
+          }
+        },
+        {
           field: 'config.priority',
           label: '插件优先级',
           component: 'InputNumber',
@@ -135,7 +145,7 @@ export function supportGuoba() {
         {
           field: 'config.autoExchangeEnable',
           label: '自动兑换码',
-          bottomHelpMessage: '是否开启自动兑换（仅国服；B服网页接口不支持，会自动跳过）。每天仅在三个时段各检测一次码源；只有发现新兑换码或存在到期任务时才加载CK。每个账号、每个游戏、每个兑换码独立尝试，最多4次（首次+3次重试），耗尽后进入失败列表并保留原始兑换码，支持手动重试。',
+          bottomHelpMessage: '仅支持原神、星铁、绝区零、星布谷地的国服绑定角色，跳过 B 服。首次检测只记录已有兑换码。后续检测新码、新绑定和失败重试。限流时遵守服务端冷却时间。',
           component: 'Switch',
         },
         {
@@ -264,7 +274,7 @@ export function supportGuoba() {
         {
           field: 'config.autoExchangePushGroup',
           label: '兑换结果推送群',
-          bottomHelpMessage: '自动兑换结果汇总消息推送至群；群消息按游戏和原因展示失败QQ，主人会额外收到账号/兑换码明细；留空则只推送框架全局主人',
+          bottomHelpMessage: '只推送各游戏的成功、失败、跳过次数和失败原因汇总。设置群后仅发到这些群，留空则私聊主人。',
           component: 'Select',
           componentProps: {
             allowAdd: true,
@@ -773,7 +783,7 @@ export function supportGuoba() {
         return {
           api: Cfg.getConfig('api'),
           white: Cfg.getConfig('white'),
-          config: Cfg.getConfig('config'),
+          config: getGenshinConfig(),
           banuid: Cfg.getConfig('banuid')
         }
       },
@@ -781,6 +791,7 @@ export function supportGuoba() {
       setConfigData(data, { Result }) {
         for (const key in data) {
           let split = key.split('.')
+          if (split[0] === 'config' && saveExtra(split[1] || '', data[key])) continue
           let config = Cfg.getConfig(split[0])
           if (_.isEqual(config[split[1]], data[key])) continue
           config[split[1]] = data[key]

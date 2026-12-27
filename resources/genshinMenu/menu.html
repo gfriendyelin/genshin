@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="{{_res_path}}genshinMenu/menu.css">
+</head>
+<body>
+<div id="container" class="{{theme}} {{if home}}home{{else}}detail{{/if}}">
+  <svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <symbol id="shine" viewBox="0 0 32 32"><path d="M16 0Q17 14 32 16Q18 17 16 32Q15 18 0 16Q14 15 16 0Z"/></symbol>
+      <symbol id="user" viewBox="0 0 48 48"><circle cx="22" cy="15" r="9"/><path d="M5 40c1-9 7-14 17-14 5 0 8 1 10 3M37 23v16M29 31h16"/></symbol>
+      <symbol id="calendar" viewBox="0 0 48 48"><rect x="5" y="9" width="38" height="33" rx="7"/><path d="M15 4v10m18-10v10M6 20h36m-26 9 6 6 10-10"/></symbol>
+      <symbol id="flower" viewBox="0 0 48 48"><path d="M24 37C9 31 15 13 24 4c10 10 14 27 0 33Z"/><path d="M15 20 4 14c-1 15 6 25 20 26 14-1 21-11 20-26l-11 6M24 26v17"/></symbol>
+      <symbol id="sword" viewBox="0 0 48 48"><path d="M13 30 37 6 43 5 42 12 19 36M10 26l13 13M7 41l9-9M5 38l6 6M20 14l-8-8-7-1 1 7 8 8M29 34l5-5M26 39l13-13M32 32l9 9M37 43l6-6"/></symbol>
+      <symbol id="star" viewBox="0 0 48 48"><path d="m23 5 6 13 14 2-10 10 2 14-12-7-13 7 3-14L3 20l14-2Zm16-2v10m-5-5h10"/></symbol>
+      <symbol id="gift" viewBox="0 0 48 48"><path d="M8 22v19h32V22M24 15v26M23 15C-4 14 16-9 23 15Zm2 0c27-1 7-24 0 0Z"/><rect x="4" y="15" width="40" height="9" rx="2"/></symbol>
+      <symbol id="compass" viewBox="0 0 48 48"><circle cx="24" cy="24" r="19"/><path d="m33 15-6 12-12 6 6-12Z"/><circle cx="24" cy="24" r="1"/></symbol>
+      <symbol id="gear" viewBox="0 0 48 48"><path d="m19 5 1-2h8l2 6 5 3 6-1 4 7-4 5v4l4 5-4 7-7-1-4 2-2 5h-8l-2-5-5-3-6 1-4-7 4-5v-4l-4-5 4-7 6 1 5-3Z"/><circle cx="24" cy="24" r="8"/></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M8 4l8 8-8 8"/></symbol>
+    </defs>
+  </svg>
+  <header>
+    <div class="halo"></div><div class="halo outer"></div>
+    <div class="blush"></div>
+    <img class="portrait" src="{{_res_path}}genshinMenu/{{theme}}.webp" alt="">
+    <div class="sparkles">
+      <svg><use href="#shine"/></svg><svg><use href="#shine"/></svg><svg><use href="#shine"/></svg>
+    </div>
+    <div class="heading">
+      <div class="eyebrow"><svg><use href="#shine"/></svg> GENSHIN <i></i> 指令手册</div>
+      <h1 class="{{if title.length > 5}}long{{/if}}">{{title}}</h1>
+      {{if home}}
+      <p class="intro">在 #genshin菜单 后加分类编号</p>
+      <div class="sample"><b>{{example}}</b><svg class="line"><use href="#arrow"/></svg>兑换码</div>
+      {{else}}
+      <div class="crumb">{{if restricted}}{{restricted}}　·　{{/if}}{{if parent}}{{parent.title}}{{else}}功能总览{{/if}}　/　{{number}}</div>
+      {{/if}}
+    </div>
+    <svg class="swell" viewBox="0 0 1040 79" preserveAspectRatio="none">
+      <path fill="white" opacity=".65" d="M0 43C253 5 400 46 631 57S847 25 1040 9V80H0Z"/>
+      <path fill="var(--base)" d="M0 38C220 9 391 65 590 61S840 22 1040 22V80H0Z"/>
+    </svg>
+  </header>
+  <main>
+    {{if home}}
+    <div class="prefixes">
+      {{each prefixes prefix}}<div><b>{{prefix[0]}}</b>{{prefix[1]}}</div>{{/each}}
+    </div>
+    <div class="ribbon"><span>功能分类</span><i></i><em>INDEX</em></div>
+    <section class="tiles">
+      {{each links item}}
+      <article>
+        <div class="badge"><svg class="line"><use href="#{{item.icon}}"/></svg></div>
+        <div class="tileTitle"><b>{{item.title}}</b><small>{{item.caption}}</small></div>
+        <span class="num">{{item.number}}</span>
+      </article>
+      {{/each}}
+    </section>
+    <div class="quick"><svg><use href="#shine"/></svg><strong>快捷入口</strong>
+      <span>{{entry}} 抽卡</span><i></i><span>{{entry}} 前缀</span>
+    </div>
+    {{else}}
+    <div class="tip">{{tip}}</div>
+    {{if status.length}}<div class="status">{{each status value}}<b>{{value}}</b>{{/each}}</div>{{/if}}
+    {{each groups group}}
+    <section class="sheet">
+      <h2><svg><use href="#shine"/></svg>{{group.title}}<i></i></h2>
+      {{each group.rows item}}
+      <div class="entry {{if item.off}}off{{/if}}">
+        <b>{{item.cmd}}</b>
+        <span>{{if item.off}}<em>未开启</em>{{/if}}{{item.description}}</span>
+      </div>
+      {{/each}}
+    </section>
+    {{/each}}
+    {{if note}}<div class="note">{{note}}</div>{{/if}}
+    {{if links.length}}
+    <div class="ribbon"><span>相关菜单</span><i></i><em>MORE</em></div>
+    <section class="related">
+      {{each links item}}
+      <div><b>{{item.title}}</b><span>{{item.command}}</span><svg class="line"><use href="#arrow"/></svg></div>
+      {{/each}}
+    </section>
+    {{/if}}
+    <div class="return">{{if parent}}上一级 <b>{{parent.command}}</b> <i></i> {{/if}}首页 <b>{{entry}}</b></div>
+    {{/if}}
+  </main>
+  <footer><i></i><svg><use href="#shine"/></svg><span>GENSHIN</span><svg><use href="#shine"/></svg><i></i></footer>
+</div>
+</body>
+</html>
