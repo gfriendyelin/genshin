@@ -3,13 +3,15 @@ import crypto from 'node:crypto'
 import botCfg from '../../../lib/config/config.js'
 import common from '../../../lib/common/common.js'
 import Cfg from '../model/Cfg.js'
+import { getGenshinConfig, saveExtra } from '../model/GenshinExtras.js'
 import MysApi from '../model/mys/mysApi.js'
 import MysInfo from '../model/mys/mysInfo.js'
 import MysUtil from '../model/mys/MysUtil.js'
 import { getCnCodes } from '../model/CnCodes.js'
 import { getLiveCodes, hasLiveCodes } from '../model/LiveCodes.js'
 import { sendSignTaskNotice } from '../model/SignTaskNotice.js'
-import { classifyResult, resultMessage, STATUS_TEXT } from '../model/CdkStatus.js'
+import { readExchangeAccounts } from '../model/AutoExchangeAccounts.js'
+import { classifyResult, resultMessage, STATUS_TEXT, getCdkRetryDelay, checkCdkResponse } from '../model/CdkStatus.js'
 
 // ============================================================
 // 常量与键值设计
@@ -66,7 +68,6 @@ let hasPendingQueue = true
 let lastRetryPollAt = 0
 // 多账号并发写任务/失败列表时串行化读改写，避免互相覆盖
 let failedListWrite = Promise.resolve()
-let taskWrite = Promise.resolve()
 
 const GAME_NAME = { gs: '原神', sr: '崩坏：星穹铁道', zzz: '绝区零', pet: '星布谷地' }
 const AUTO_GAMES = ['gs', 'sr', 'zzz', 'pet']
@@ -121,11 +122,12 @@ function replaceDeviceInCk (ck, newDeviceId) {
 
 export class autoExchange extends plugin {
   constructor () {
+    const config = getGenshinConfig()
     super({
       name: 'genshin·自动兑换码',
       dsc: '前瞻直播兑换码自动兑换',
       event: 'message',
-      priority: Cfg.getConfig('config').priority,
+      priority: config.priority,
       rule: [
         {
           reg: /^#?(开启|关闭|启用|禁用)自动兑换$/,
@@ -145,7 +147,7 @@ export class autoExchange extends plugin {
         }
       ]
     })
-    this.config = Cfg.getConfig('config')
+    this.config = config
     // 定时任务需在 super 之后挂到实例上，Miao-Yunzai 只读取 this.task
     // 每分钟触发一次入口：非检测时段且无在途重试任务时直接内存返回（零 Redis 查询）；
     // 有在途重试任务时按 5 分钟节流检查；检测时段由 Asia/Shanghai 的三个时段 + Redis 抢占严格控制。
@@ -268,10 +270,8 @@ export class autoExchange extends plugin {
       return this.e.reply('该命令仅主人可用')
     }
     let enabled = this.e.msg.includes('开启') || this.e.msg.includes('启用')
-    let config = Cfg.getConfig('config')
-    config.autoExchangeEnable = enabled
-    await Cfg.setConfig('config', config)
-    this.config = Cfg.getConfig('config')
+    saveExtra('autoExchangeEnable', enabled)
+    this.config = getGenshinConfig()
     scanAborted = !enabled
     if (enabled) {
       hasPendingQueue = true
@@ -384,15 +384,24 @@ export class autoExchange extends plugin {
     let allActive = await redis.zRangeByScore(TASK_DUE_KEY, '-inf', '+inf')
     if (!allActive.length) return false
     let raws = await redis.hmGet(TASK_HASH_KEY, allActive)
-    return raws.some(raw => {
-      if (!raw) return false
-      try {
-        let t = JSON.parse(raw)
-        return t.status !== TASK_DONE && t.status !== TASK_FAILED
-      } catch {
-        return false
+    let active = false
+    for (let i = 0; i < raws.length; i++) {
+      if (!raws[i]) continue
+      let task
+      try { task = JSON.parse(raws[i]) } catch { continue }
+      if (task.status !== TASK_DONE && task.status !== TASK_FAILED) {
+        active = true
+        continue
       }
-    })
+      // 清理旧版留在调度集合中的终态，保留账本及失败列表。并发重开后不能误删。
+      if (task.status === TASK_FAILED && !await this.hasFailedRecord(task.game, task.uid, task.code)) continue
+      await redis.eval(`
+        if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+        redis.call('HDEL', KEYS[1], ARGV[1])
+        return redis.call('ZREM', KEYS[2], ARGV[1])
+      `, { keys: [TASK_HASH_KEY, TASK_DUE_KEY], arguments: [allActive[i], raws[i]] })
+    }
+    return active
   }
 
   // ============================================================
@@ -407,7 +416,7 @@ export class autoExchange extends plugin {
    *  4) 全部任务处理完后自动关闭轮询标记，恢复空闲零轮询。
    */
   async autoRedeemTask () {
-    this.config = Cfg.getConfig('config')
+    this.config = getGenshinConfig(true)
     if (!this.config.autoExchangeEnable) return
     if (scanning) {
       logger.info('[自动兑换码] 上一轮任务尚未完成，跳过本轮')
@@ -466,6 +475,7 @@ export class autoExchange extends plugin {
         hasPendingQueue = true
       }
     } catch (error) {
+      hasPendingQueue = true
       logger.error(`[自动兑换码] 任务执行异常：${error?.message || error}`)
     } finally {
       scanning = false
@@ -488,7 +498,8 @@ export class autoExchange extends plugin {
 
       try {
         let result = await getCnCodes(game)
-        cnSuccess = Boolean(result)
+        if (!Array.isArray(result?.codes)) throw new Error('缺少可用兑换码列表')
+        cnSuccess = true
         let unverified = new Set((result?.unverified || []).map(codeKey))
         let allowUnverified = this.config.autoExchangeAllowUnverified !== false
         for (let code of (result?.codes || []).map(normalizeCode).filter(Boolean)) {
@@ -553,11 +564,15 @@ export class autoExchange extends plugin {
         return
       }
 
-      // 保存当前码源仍提供的兑换码（含原始码），供新账号补兑使用
-      try {
-        await this.saveCurrentCodes(game, rawMap)
-      } catch (error) {
-        logger.warn(`[自动兑换码] ${GAME_NAME[game]} 保存当前码源失败：${error?.message || error}`)
+      // 主码源短暂失败时，直播新码仍可入队，但不能覆盖最近一次完整的可用码列表。
+      let currentReady = false
+      if (cnSuccess) {
+        try {
+          await this.saveCurrentCodes(game, rawMap)
+          currentReady = true
+        } catch (error) {
+          logger.warn(`[自动兑换码] ${GAME_NAME[game]} 保存当前码源失败：${error?.message || error}`)
+        }
       }
 
       let freshKeys = codes.filter(k => !knownCodes.has(k) && !discovered.has(k))
@@ -576,6 +591,7 @@ export class autoExchange extends plugin {
         // 新码统一用原始兑换码（保存原始码，不依赖码源后续是否继续返回）
         newCodes: [...freshKeys, ...pendingKeys].map(k => rawMap[k] || k).filter(Boolean),
         unavailable: false,
+        currentReady,
         fetchError
       }
     }))
@@ -584,17 +600,17 @@ export class autoExchange extends plugin {
 
   /**
    * 工作流程：按需读取 CK -> 账号迁移/CK 变更 -> 生成任务 -> 执行到期任务 -> 汇总通知。
-   * 只有存在新码或到期任务时才会进入本方法，因此不会定时扫描全部 CK。
+   * 仅在检测时段或有到期任务时进入。即使没有新码，也需要识别新绑定账号。
    */
   async runWorkflow (dueTasks, detection) {
     const games = AUTO_GAMES
     let cks
     try {
-      ({ cks } = await Cfg.getcks(true, '', false, games))
+      cks = await readExchangeAccounts(games)
       // 账号快照只在功能实际运行时建立，并复用本轮已读取的 CK
       if (!this.accountSnapshotReady) this.accountSnapshotReady = this.loadAccountSnapshot(cks)
     } catch (error) {
-      logger.error(`[自动兑换码] 读取 CK 列表失败：${error?.message || error}`)
+      logger.error('[自动兑换码] 绑定角色列表读取失败，本轮暂缓并保留任务。请检查数据库或角色列表格式。')
       return
     }
 
@@ -618,7 +634,7 @@ export class autoExchange extends plugin {
       }
 
       // 首次基线初始化的游戏只记录历史码，不在本轮兑换
-      if (detect && detect.knownCodes === null) continue
+      if (detect?.unavailable || detect?.knownCodes === null) continue
 
       let accountsInitialized = await this.ensureAccountsInitialized(game, uidList)
       if (!accountsInitialized) {
@@ -637,20 +653,26 @@ export class autoExchange extends plugin {
             await this.ensureTask(game, uid, gameCks[uid], code)
           }
         }
-        logger.info(`[自动兑换码] ${GAME_NAME[game]} 已将 ${detect.newCodes.length} 个新码写入 ${uidList.length} 个账号的兑换任务`)
+        // 全部账号入队后才推进基线。中途失败时，下次由 ensureTask 去重补齐。
+        if (await this.saveBaseline(game, [...detect.knownCodes, ...detect.newCodes])) {
+          await this.saveDiscoveredCodes(game, new Set())
+        }
+        logger.info(`[自动兑换码] ${GAME_NAME[game]} 已处理 ${detect.newCodes.length} 个新码、${uidList.length} 个账号`)
       }
 
-      // 新账号补兑：只补兑当前码源仍提供的码；迁移老账号已标记就绪，不会被历史码补兑
+      // 补兑只能依据本次成功的检测。不能把错误、缓存缺失或纯重试轮次当成空列表。
+      if (!detect?.currentReady) continue
+      const current = await this.getCurrentCodes(game)
+      if (current === null) continue
       for (let uid of uidList) {
         if (await this.isAccountReady(game, uid)) continue
-        let current = await this.getCurrentCodes(game)
         let created = 0
         for (let code of current) {
-          if (await this.isDone(game, uid, code) === true) continue
           if (await this.ensureTask(game, uid, gameCks[uid], code)) created++
         }
-        await this.markAccountReady(game, uid)
-        logger.info(`[自动兑换码] ${GAME_NAME[game]} UID:${uid} 首次纳入自动兑换，补兑 ${created} 个当前可用码`)
+        if (await this.markAccountReady(game, uid)) {
+          logger.info(`[自动兑换码] ${GAME_NAME[game]} UID:${uid} 首次纳入自动兑换，补兑 ${created} 个当前可用码`)
+        }
       }
     }
 
@@ -687,10 +709,14 @@ export class autoExchange extends plugin {
           await this.cancelTasksForUids(game, [uid])
           continue
         }
+        if (!this.isCnAccount(game, uid, ckInfo) || this.isBilibiliAccount(game, uid, ckInfo)) continue
+        // 同一角色的新码亦须遵守上一轮服务端要求的冷却时间。
+        if (Number(await redis.get(this.cooldownKey(game, uid))) > Date.now()) continue
         for (let i = 0; i < list.length; i++) {
           if (scanAborted) break
           let item = await this.processTask(list[i], ckInfo)
           if (item) summary.push(item)
+          if (item?.status === 'rate_limited') break
           if (!scanAborted && i < list.length - 1) {
             let jitter = baseInterval * (0.7 + Math.random() * 0.6)
             await common.sleep(Math.max(MIN_REDEEM_INTERVAL, Math.round(jitter)))
@@ -703,7 +729,7 @@ export class autoExchange extends plugin {
       logger.info('[自动兑换码] 任务已关闭，本轮中止，未完成的码保留到下次任务')
       return
     }
-    if (summary.length) {
+    if (summary.some(item => item?.notify)) {
       await this.sendSummary(summary, biliSkips)
       logger.info('[自动兑换码] 本轮结束，汇总已推送')
     } else {
@@ -715,6 +741,10 @@ export class autoExchange extends plugin {
   // 任务持久化（Redis Hash + 有序集合，支持重启恢复、并发锁）
   // ============================================================
 
+  cooldownKey (game, uid) {
+    return `genshin:autoExchange:cooldown:${game}:${uid}`
+  }
+
   taskField (game, uid, code) {
     return crypto.createHash('sha256').update(`${game}:${uid}:${codeKey(code)}`).digest('hex')
   }
@@ -725,7 +755,7 @@ export class autoExchange extends plugin {
       return raw ? JSON.parse(raw) : null
     } catch (error) {
       logger.warn(`[自动兑换码] 读取兑换任务失败：${error?.message || error}`)
-      return null
+      throw error
     }
   }
 
@@ -739,7 +769,7 @@ export class autoExchange extends plugin {
       if (!raw) continue
       try {
         let task = JSON.parse(raw)
-        // 终态任务保留在 Hash 中作为已处理标记，避免下一轮被 ensureTask 重建
+        // 兼容旧版曾留在队列中的终态任务。
         if (task.status === TASK_DONE || task.status === TASK_FAILED) continue
         tasks.push(task)
       } catch (error) {
@@ -753,22 +783,26 @@ export class autoExchange extends plugin {
   async saveTask (task, dueAt = 0) {
     let field = this.taskField(task.game, task.uid, task.code)
     task.updatedAt = Date.now()
-    await redis.hSet(TASK_HASH_KEY, field, JSON.stringify(task))
-    await redis.zAdd(TASK_DUE_KEY, { score: Number(dueAt), value: field })
-    await redis.expire(TASK_HASH_KEY, TASK_TTL)
-    await redis.expire(TASK_DUE_KEY, TASK_TTL)
+    await redis.multi()
+      .hSet(TASK_HASH_KEY, field, JSON.stringify(task))
+      .zAdd(TASK_DUE_KEY, { score: Number(dueAt), value: field })
+      .expire(TASK_HASH_KEY, TASK_TTL)
+      .expire(TASK_DUE_KEY, TASK_TTL)
+      .exec()
   }
 
   async removeTask (task) {
     let field = this.taskField(task.game, task.uid, task.code)
-    await redis.hDel(TASK_HASH_KEY, field)
-    await redis.zRem(TASK_DUE_KEY, field)
+    await redis.multi().hDel(TASK_HASH_KEY, field).zRem(TASK_DUE_KEY, field).exec()
   }
 
   /** 确保任务存在（新码/新账号补兑），已存在则复用，不消耗已有尝试次数 */
   async ensureTask (game, uid, ckInfo, code) {
     let existing = await this.getTask(game, uid, code)
     if (existing) return false
+    const done = await this.isDone(game, uid, code)
+    if (done === null) throw new Error('读取兑换账本失败，保留待处理状态')
+    if (done || await this.hasFailedRecord(game, uid, code)) return false
     let task = {
       game,
       uid: String(uid),
@@ -804,7 +838,9 @@ export class autoExchange extends plugin {
     try {
       let field = this.taskField(task.game, task.uid, task.code)
       let key = `${TASK_LOCK_PREFIX}${field}`
-      if (String(await redis.get(key)) === token) await redis.del(key)
+      await redis.eval("if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0", {
+        keys: [key], arguments: [token]
+      })
     } catch (error) {
       // 锁超时自动过期，释放失败不影响正确性
     }
@@ -821,14 +857,13 @@ export class autoExchange extends plugin {
     try {
       // 重新读取最新任务，避免与并发写入冲突导致的状态回退
       let fresh = await this.getTask(task.game, task.uid, task.code)
-      if (!fresh || fresh.status === TASK_DONE) return null
+      if (!fresh || fresh.status === TASK_DONE || fresh.status === TASK_FAILED) return null
       task = fresh
 
       // 账本终态：直接清理，不重复兑换
       let done = await this.isDone(task.game, task.uid, task.code)
       if (done === true) {
-        task.status = TASK_DONE
-        await this.saveTask(task, Date.now() + TASK_TTL * 1000)
+        await this.removeTask(task)
         return null
       }
       if (done === null) return null // Redis 不可用，不执行兑换
@@ -870,14 +905,17 @@ export class autoExchange extends plugin {
         return this.buildTaskResult(task, 'device_unavailable', Number(task.attempts))
       }
 
+      let cooldown = 0
+      if (outcome.status === 'rate_limited') {
+        cooldown = getCdkRetryDelay(outcome.raw?.retryAfter)
+        await redis.set(this.cooldownKey(task.game, task.uid), String(Date.now() + cooldown), { PX: cooldown })
+      }
       let result = this.buildTaskResult(task, outcome.status, attempts, outcome.message)
 
       if (result.terminal) {
         let saved = await this.markDone(task.game, task.uid, task.code)
         if (saved) {
-          task.status = TASK_DONE
-          task.attempts = attempts
-          await this.saveTask(task, Date.now() + TASK_TTL * 1000)
+          await this.removeTask(task)
           await this.removeFailedRecord(task.game, task.uid, task.code)
         } else {
           // 账本写入失败（Redis 异常）保留任务，下次重试
@@ -892,7 +930,7 @@ export class autoExchange extends plugin {
         // 达到上限：进入失败列表，保留原始兑换码与失败原因，不再自动重试
         await this.failTask(task, outcome.message || '')
       } else {
-        let delay = this.getRetryDelay(attempts)
+        let delay = Math.max(this.getRetryDelay(attempts), cooldown)
         task.status = TASK_RETRY_WAIT
         task.nextAt = Date.now() + delay
         await this.saveTask(task, task.nextAt)
@@ -941,7 +979,7 @@ export class autoExchange extends plugin {
   async failTask (task, message) {
     task.status = TASK_FAILED
     task.lastMessage = message || ''
-    await this.addFailedRecord({
+    const recorded = await this.addFailedRecord({
       game: task.game,
       uid: task.uid,
       qq: task.qq,
@@ -950,18 +988,21 @@ export class autoExchange extends plugin {
       message: message || '',
       attempts: Number(task.attempts) || this.getMaxAttempts()
     })
-    // 保留 failed 任务作为标记（含原始兑换码），移出到期队列，等待手动重试或 CK 更新恢复
-    await this.saveTask(task, Date.now() + TASK_TTL * 1000)
+    if (recorded) {
+      await this.removeTask(task)
+    } else {
+      // 保留已耗尽的次数，只重试记录失败原因，不再提交兑换。
+      await this.deferTask(task, message, false)
+    }
   }
 
   /** 失败原因文案（群汇总与私聊明细共用） */
   failureReason (failed) {
-    let reason = failed.status === 'captcha' ? '验证码未过'
-      : failed.status === 'ck_expired' ? 'CK失效'
-        : failed.status === 'unknown' ? '结果未知'
-          : failed.status === 'device_unavailable' ? '设备不可用'
-            : failed.status === 'invalid' ? '无效码待确认'
-              : '兑换失败'
+    let reason = {
+      rate_limited: '接口限流', not_started: '兑换码尚未生效',
+      captcha: '验证码未过', ck_expired: 'CK失效', unknown: '结果未知',
+      device_unavailable: '设备不可用', invalid: '无效码待确认'
+    }[failed.status] || '兑换失败'
     if (failed.exhausted) reason += '（已停止重试）'
     return reason
   }
@@ -1002,13 +1043,14 @@ export class autoExchange extends plugin {
         logger.info(`[自动兑换码] UID:${uid} 兑换 ${code}：接口无返回`)
         return { status: 'unknown', message: '接口无返回', raw: null, deviceInvalid: false }
       }
-      res = await mysInfo.checkCode(res, 'useCdk', mysApi, { cdk: code, deviceId }, true)
+      res = await checkCdkResponse(mysInfo, res, mysApi, { cdk: code, deviceId })
       if (res === false) {
         logger.info(`[自动兑换码] UID:${uid} 兑换 ${code}：验证码或校验未通过`)
         return { status: 'unknown', message: '验证码或校验未通过', raw: null, deviceInvalid: false }
       }
       raw = res
       let { status, message } = classifyResult(res)
+      message ||= STATUS_TEXT[status]
       logger.info(`[自动兑换码] UID:${uid} 兑换 ${code}：${STATUS_TEXT[status] || status}${message ? `（${String(message).slice(0, 80)}）` : ''}`)
       return {
         status,
@@ -1221,11 +1263,12 @@ export class autoExchange extends plugin {
   async getCurrentCodes (game) {
     try {
       let raw = await redis.get(this.currentCodesKey(game))
-      let obj = raw ? JSON.parse(raw) : {}
-      return Object.values(obj || {}).map(normalizeCode).filter(Boolean)
+      const obj = raw && JSON.parse(raw)
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null
+      return Object.values(obj).map(normalizeCode).filter(Boolean)
     } catch (error) {
       logger.warn(`[自动兑换码] ${GAME_NAME[game]} 读取当前码源失败：${error?.message || error}`)
-      return []
+      return null
     }
   }
 
@@ -1342,7 +1385,7 @@ export class autoExchange extends plugin {
       return list.some(item => item.game === game && String(item.uid) === String(uid) && codeKey(item.code) === codeKey(code))
     } catch (error) {
       logger.warn(`[自动兑换码] 检查失败记录失败：${error?.message || error}`)
-      return false
+      throw error
     }
   }
 
@@ -1504,35 +1547,17 @@ export class autoExchange extends plugin {
       logger.warn(`[自动兑换码] 读取启动快照失败，将重新抓取：${error?.message || error}`)
     }
 
-    let snapshot = null
+    // 即使首次检测时没有任何绑定，也要保留空快照，后续首位用户才能补兑。
+    const cks = currentCks || await readExchangeAccounts(AUTO_GAMES)
+    let snapshot = Object.fromEntries(AUTO_GAMES.map(game => [game, Object.keys(cks[game])]))
     try {
-      let cks = currentCks
-      if (!cks) ({ cks } = await Cfg.getcks(true, '', false, AUTO_GAMES))
-      let captured = {}
-      let total = 0
-      for (let game of AUTO_GAMES) {
-        captured[game] = Object.keys(cks[game] || {})
-        total += captured[game].length
-      }
-      if (total > 0) {
-        snapshot = captured
-        try {
-          await redis.set(SNAPSHOT_KEY, JSON.stringify(captured), { NX: true })
-          let stored = await redis.get(SNAPSHOT_KEY)
-          if (stored) {
-            try {
-              let parsed = JSON.parse(stored)
-              if (parsed && typeof parsed === 'object') snapshot = parsed
-            } catch (error) {
-              // 已有快照损坏时保留本次抓取结果
-            }
-          }
-        } catch (error) {
-          logger.warn(`[自动兑换码] 保存启动快照失败，本轮使用内存快照：${error?.message || error}`)
-        }
+      const saved = await redis.set(SNAPSHOT_KEY, JSON.stringify(snapshot), { NX: true })
+      if (!saved) {
+        const stored = JSON.parse(await redis.get(SNAPSHOT_KEY))
+        if (stored && typeof stored === 'object') snapshot = stored
       }
     } catch (error) {
-      logger.warn(`[自动兑换码] 账号快照读取失败，首次迁移按当前账号处理：${error?.message || error}`)
+      logger.warn(`[自动兑换码] 保存启动快照失败，本轮使用内存快照：${error?.message || error}`)
     }
     this.accountSnapshot = snapshot
     return snapshot
@@ -1608,7 +1633,7 @@ export class autoExchange extends plugin {
   }
 
   // ============================================================
-  // 通知：只保留成功/失败/跳过，不泄露 CK/Cookie/设备/敏感信息
+  // 通知仅保留汇总。限流和未生效且仍在队列时，明确说明将等待重试。
   // ============================================================
 
   async sendSummary (summary, biliSkips = {}) {
@@ -1616,6 +1641,7 @@ export class autoExchange extends plugin {
     let successCount = 0
     let failCount = 0
     let skipCount = 0
+    let deferred = 0
     let byGame = {}
     let reasons = {}
     // 这些状态属于「码已处理/不可兑换」，归入跳过，不算失败
@@ -1623,10 +1649,13 @@ export class autoExchange extends plugin {
     for (let item of summary) {
       if (!item || !item.notify) continue
       let game = item.game || 'unknown'
-      if (!byGame[game]) byGame[game] = { success: 0, failed: 0, skipped: 0 }
+      if (!byGame[game]) byGame[game] = { success: 0, failed: 0, skipped: 0, waiting: 0 }
       if (item.status === 'success') {
         successCount++
         byGame[game].success++
+      } else if (!item.exhausted && ['rate_limited', 'not_started'].includes(item.status)) {
+        deferred++
+        byGame[game].waiting++
       } else if (SKIP_STATUSES.includes(item.status)) {
         skipCount++
         byGame[game].skipped++
@@ -1638,21 +1667,22 @@ export class autoExchange extends plugin {
       }
     }
 
+    if (!successCount && !failCount && !skipCount && !deferred) return
     let lines = ['【自动兑换码】兑换结果']
     lines.push(`成功 ${successCount} 次，失败 ${failCount} 次，跳过 ${skipCount} 次`)
+    if (deferred) lines.push(`接口限流或兑换码尚未生效，${deferred} 项等待重试`)
     for (let game of AUTO_GAMES) {
       let s = byGame[game]
       if (!s) continue
       let bili = Number(biliSkips[game]) || 0
-      lines.push(`【${GAME_NAME[game]}】成功 ${s.success}，失败 ${s.failed}，跳过 ${s.skipped}${bili ? `（B服 ${bili} 个已跳过）` : ''}`)
+      lines.push(`【${GAME_NAME[game]}】成功 ${s.success}，失败 ${s.failed}，跳过 ${s.skipped}${s.waiting ? `，待重试 ${s.waiting}` : ''}${bili ? `（B服 ${bili} 个已跳过）` : ''}`)
     }
     // 失败按原因归类，只展示原因与次数，不含 UID/QQ/兑换码/接口原文等敏感信息
     let reasonParts = Object.keys(reasons).map(reason => `${reason} ${reasons[reason]} 次`)
     if (reasonParts.length) lines.push(`失败原因：${reasonParts.join('、')}`)
 
     let msg = lines.join('\n')
-    let cfg = Cfg.getConfig('config')
-    let groups = cfg.autoExchangePushGroup
+    let groups = this.config.autoExchangePushGroup
     if (!Array.isArray(groups)) groups = groups == null || groups === '' ? [] : [groups]
     let masterQQ = botCfg.masterQQ
     let master = botCfg.master

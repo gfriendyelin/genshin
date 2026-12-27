@@ -25,12 +25,34 @@ export function isExpiredMessage (message) {
 }
 
 export function isInvalidMessage (message) {
-  return /(兑换码|cdk|cdkey|礼包码|激活码).{0,12}(不存在|无效|错误|不正确|格式|未生效|尚未生效)|(不存在|无效|错误|不正确|格式).{0,6}(兑换码|cdk|cdkey|礼包码|激活码)|^(不存在|无效|错误|格式错误|不正确)$|invalid\s*(cdk|cdkey|code)/i.test(message)
+  return /(兑换码|cdk|cdkey|礼包码|激活码).{0,12}(不存在|无效|错误|不正确|格式)|(不存在|无效|错误|不正确|格式).{0,6}(兑换码|cdk|cdkey|礼包码|激活码)|^(不存在|无效|错误|格式错误|不正确)$|invalid\s*(cdk|cdkey|code)/i.test(message)
+}
+
+/** HTTP Retry-After 支持秒数和 HTTP 日期。无有效指示时至少等一分钟。 */
+export function getCdkRetryDelay (retryAfter, now = Date.now()) {
+  const value = String(retryAfter ?? '').trim()
+  const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now
+  return Number.isSafeInteger(now + delay) && delay >= 0 ? Math.max(1000, delay) : 60_000
+}
+
+function parseRetcode (value) {
+  const parsed = typeof value === 'string' && /^-?\d+$/.test(value.trim()) ? Number(value) : value
+  return Number.isSafeInteger(parsed) ? parsed : null
+}
+
+/** 通用检查会修改 retcode 并创建按钮。保留原始的空值和限流状态，避免 Number(null) 变成成功。 */
+export async function checkCdkResponse (mysInfo, res, mysApi, params) {
+  const code = parseRetcode(res?.retcode)
+  if (code === null || code === 0 || code === 429 || Number(res?.httpStatus) >= 400) return res
+  if (typeof segment === 'undefined' || typeof segment.button !== 'function') return res
+  return mysInfo.checkCode(res, 'useCdk', mysApi, params, true)
 }
 
 /** 状态中文说明（日志与图片渲染共用） */
 export const STATUS_TEXT = {
   success: '兑换成功',
+  rate_limited: '接口限流（429）',
+  not_started: '尚未生效',
   used: '已兑换过',
   expired: '已过期',
   invalid: '兑换码无效',
@@ -46,22 +68,26 @@ export const STATUS_TEXT = {
 /**
  * 统一分类兑换接口返回。
  * 返回 { status, statusText, message, retcode, raw }。
- * status 取值：success / captcha / ck_expired / not_eligible / no_role /
- *              used / expired / invalid / failed。
- * 接口无返回、验证码流程未通过等流程级异常由调用方自行补充 unknown 等状态。
+ * 区分限流、未生效和返回异常，只有明确的业务成功码才表示兑换成功。
  */
 export function classifyResult (res) {
-  let retcode = Number(res?.retcode)
+  const retcode = parseRetcode(res?.retcode)
   let message = resultMessage(res)
 
   let status = 'failed'
-  if (retcode === 0) {
+  if (Number(res?.httpStatus) === 429 || retcode === 429) {
+    status = 'rate_limited'
+  } else if (retcode === null || Number(res?.httpStatus) >= 400) {
+    status = 'unknown'
+  } else if (retcode === 0) {
     status = 'success'
   } else if ([1034, 10035].includes(retcode)) {
     // 验证码流程后仍返回验证码错误：打码失败/未配打码服务
     status = 'captcha'
   } else if (isLoginFailure(res, retcode, message)) {
     status = 'ck_expired'
+  } else if (/未生效|未到.{0,4}兑换时间|(?:兑换|活动).{0,6}未开始|not yet (?:active|valid)|not active yet|has not (?:yet )?started/i.test(message)) {
+    status = 'not_started'
   } else if (retcode === -2011) {
     // 冒险等阶不足属于账号级永久限制，重试无意义
     status = 'not_eligible'

@@ -1,8 +1,4 @@
-/**
- * exchange.js —— 合并版
- * 基准：原版（外部模块 getLiveCodes / classifyResult + B服判断 + 直播码抓取流程，全部保留）
- * 移植自新(1)版：429 限流识别、retryAfter 重试冷却、Lua 原子批量状态机（并发防重复 + 限流后续码）
- */
+/** 合并上游可用码查询。直播抓取、合并转发、批量续兑和 B 服提示保留本地行为。 */
 import plugin from '../../../lib/plugins/plugin.js'
 import crypto from 'node:crypto'
 import fetch from 'node-fetch'
@@ -14,12 +10,9 @@ import NoteUser from '../model/mys/NoteUser.js'
 import CdkExchange from '../model/CdkExchange.js'
 import { getCnCodes } from '../model/CnCodes.js'
 import { getLiveCodes } from '../model/LiveCodes.js'
-import { classifyResult } from '../model/CdkStatus.js'
+import { classifyResult, getCdkRetryDelay, checkCdkResponse } from '../model/CdkStatus.js'
 
 const PENDING_CODES_TTL = 60 * 60 * 6
-
-// ↓↓↓ 移植自新(1)版：429 限流冷却 + 并发安全状态机 ↓↓↓
-const CDK_RETRY_DELAY_MS = 60_000
 
 // 只有仍持有这次批次状态的请求才可更新它，避免并发点击重复兑换。
 const updateBatchState = `
@@ -28,14 +21,7 @@ const updateBatchState = `
   return 1
 `
 
-function getCdkRetryDelay(retryAfter) {
-  const value = String(retryAfter || '').trim()
-  const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now()
-  return Number.isSafeInteger(delay) ? Math.max(1000, delay) : CDK_RETRY_DELAY_MS
-}
-// ↑↑↑ 移植结束 ↑↑↑
-
-const cnCodeReg = /^(#|\*|%|％|，|,)?(原神|星铁|崩铁|绝区零|星布(?:谷地)?)?国服可用兑换码$/
+const availableCodeReg = /^(#|\*|%|％|，|,)?(原神|星铁|崩铁|绝区零|星布(?:谷地)?)?(国服|国际服)?可用兑换码$/
 const useCodeReg = /^(#|\*)?(原神|星铁|绝区零|星布(?:谷地)?)?(兑换码使用|cdk-u)/
 
 export class exchange extends plugin {
@@ -51,12 +37,8 @@ export class exchange extends plugin {
           fnc: 'getCode'
         },
         {
-          reg: cnCodeReg,
-          fnc: 'cncode'
-        },
-        {
-          reg: /^(#|\*)?(原神|星铁|绝区零|星布(?:谷地)?)?国际服可用兑换码$/,
-          fnc: 'hoyocode'
+          reg: availableCodeReg,
+          fnc: 'getAvailableCodes'
         },
         {
           reg: useCodeReg,
@@ -66,14 +48,20 @@ export class exchange extends plugin {
     })
   }
 
-  async cncode() {
-    let [, prefix, name] = this.e.msg.match(cnCodeReg)
-    let game = {
+  async getAvailableCodes() {
+    const [, prefix, name, region = '国服'] = this.e.msg.match(availableCodeReg)
+    const game = {
       原神: 'gs', 星铁: 'sr', 崩铁: 'sr', 绝区零: 'zzz', 星布: 'pet', 星布谷地: 'pet'
     }[name] || { '*': 'sr', '%': 'zzz', '％': 'zzz', '，': 'pet', ',': 'pet' }[prefix] || this.gameKey
-    let gametype = { gs: '#', sr: '*', zzz: '%', pet: '，' }[game]
+    const gametype = { gs: '#', sr: '*', zzz: '%', pet: '，' }[game]
     if (!gametype) return false
     this.e.game = game
+    if (region === '国际服') return this.hoyocode(gametype)
+    return this.cncode(gametype)
+  }
+
+  async cncode(gametype) {
+    const game = this.gameKey
     let title = this.gameName
     let result
     try {
@@ -135,6 +123,7 @@ export class exchange extends plugin {
 
     let gametype = game == 'zzz' ? '%' : game == 'sr' ? '*' : '#'
     // bh3（gid=1）米游社网页接口不支持批量兑换，保持原逻辑排除
+    this.e.game = game
     let canRedeem = gid !== '1' && ['gs', 'sr', 'zzz'].includes(game)
     let instructions = canRedeem ? [
       `可使用命令"${gametype}兑换码使用+(空格)+兑换码"进行兑换`,
@@ -153,18 +142,8 @@ export class exchange extends plugin {
       `${title}-直播兑换码`
     )
 
-    // 保留原版的批量兑换按钮：与合并转发一起发送
-    if (canRedeem) {
-      let token = await this.savePendingCodes(codes, 'mys')
-      let button = [[{
-        text: '批量兑换全部',
-        callback: `${gametype}兑换码使用@batch:${token}`
-      }]]
-      return await this.e.reply([forward, segment.button(...button)])
-    }
-
-    // 发送合并转发消息
-    return await this.e.reply(forward)
+    // 直播始终保留合并转发。按钮或缓存不可用时仍能拿到兑换码。
+    return canRedeem ? this.replyWithBatch(forward, codes, gametype, 'mys') : this.e.reply(forward)
   }
 
   get gameKey() {
@@ -202,14 +181,26 @@ export class exchange extends plugin {
     let msgs = [...titleLines, ...codes, ...extraLines]
     if (!withButtons) return this.e.reply(msgs.join('\n'))
 
-    let token = await this.savePendingCodes(codes, region)
+    return this.replyWithBatch(msgs.join('\n'), codes, gametype, region)
+  }
 
-    let button = [[{
-      text: '批量兑换全部',
-      callback: `${gametype}兑换码使用@batch:${token}`
-    }]]
-
-    return this.e.reply([msgs.join('\n'), segment.button(...button)])
+  async replyWithBatch(content, codes, gametype, region) {
+    if (typeof segment !== 'undefined' && typeof segment.button === 'function') {
+      try {
+        const token = await this.savePendingCodes(codes, region)
+        const button = segment.button([{
+          text: '批量兑换全部',
+          callback: `${gametype}兑换码使用@batch:${token}`
+        }])
+        if (button) {
+          const sent = await this.e.reply([content, button])
+          if (sent !== false) return sent
+        }
+      } catch (error) {
+        logger.warn(`[兑换码] 批量按钮不可用，单独发送兑换码：${error.name}`)
+      }
+    }
+    return this.e.reply(content)
   }
 
   /** 兑换只使用发起人当前 UID 对应的已绑定账号 */
@@ -238,22 +229,12 @@ export class exchange extends plugin {
 
   /** 将接口返回整理为图片所需的状态数据（保留原版 classifyResult 分类） */
   formatCdkResult(code, res) {
-    // 【移植自新(1)版】429 优先识别为「限流」，避免被误判成兑换失败
-    if (res?.httpStatus === 429) {
-      return {
-        code,
-        status: 'rate_limited',
-        statusText: '接口限流（429）',
-        message: '国服兑换接口请求过多，暂未兑换。不代表兑换码或 Cookie 有问题，请稍后用兑换指令重试此码。',
-        retcode: null,
-        httpStatus: 429,
-        raw: res
-      }
+    const result = classifyResult(res)
+    if (result.status === 'rate_limited') {
+      result.httpStatus = 429
+      result.message = '兑换接口请求过多，本次暂缓，请稍后重试此码。'
     }
-    // 【原版】沿用外部 classifyResult 做状态分类
-    let { status, statusText, message, retcode, raw } = classifyResult(res)
-    if (!message) message = statusText
-    return { code, status, statusText, message, retcode, raw }
+    return { code, ...result, message: result.message || result.statusText }
   }
 
   buildTextResult(data) {
@@ -262,7 +243,7 @@ export class exchange extends plugin {
       let icon = '❌'
       if (result.status === 'success') icon = '✅'
       // 【移植自新(1)版】限流状态也用 ⚠️ 提示
-      else if (['used', 'expired', 'unknown', 'rate_limited'].includes(result.status)) icon = '⚠️'
+      else if (['used', 'expired', 'unknown', 'rate_limited', 'not_started'].includes(result.status)) icon = '⚠️'
       lines.push(`${icon} ${result.code}：${result.statusText}${result.message && result.message !== result.statusText ? ` - ${result.message}` : ''}`)
     }
     return lines.join('\n')
@@ -290,7 +271,7 @@ export class exchange extends plugin {
 
     let mysApi = new MysApi('', '', { game: 'bbs' })
     let res = await mysApi.getData('material', { game_id })
-    res = res?.data?.modules[0]?.exchange_group?.bonuses
+    res = res?.data?.modules?.[0]?.exchange_group?.bonuses
     if (!res || res.length == 0) return this.e.reply(`暂无《${name}》国际服前瞻直播兑换码`)
 
     let codes = []
@@ -308,25 +289,21 @@ export class exchange extends plugin {
     ])
   }
 
-  async hoyocode() {
-    let url; let gametype
-    if (/^#?星布(?:谷地)?国际服/.test(this.e.msg)) this.e.game = 'pet'
-    let game = this.gameKey
-    if (game == 'gs') {
-      url = 'https://genshin.hoyoverse.com/zh-tw/gift'
-      gametype = '#'
-    } else if (game == 'sr') {
-      url = 'https://hsr.hoyoverse.com/gift'
-      gametype = '*'
-    } else if (game == 'zzz') {
-      url = 'https://zenless.hoyoverse.com/redemption'
-      gametype = '%'
-    } else if (game == 'pet') {
-      url = 'https://planet.hoyoverse.com/zh-cn/redeem'
-      gametype = '，'
-    }
+  async hoyocode(gametype) {
+    const url = {
+      gs: 'https://genshin.hoyoverse.com/zh-tw/gift',
+      sr: 'https://hsr.hoyoverse.com/gift',
+      zzz: 'https://zenless.hoyoverse.com/redemption',
+      pet: 'https://planet.hoyoverse.com/zh-cn/redeem'
+    }[this.gameKey]
 
-    let codes = await this.gethoyoCode()
+    let codes
+    try {
+      codes = await this.gethoyoCode()
+    } catch (error) {
+      logger.warn(`[兑换码] ${this.gameKey} 国际服查询失败：${error.message}`)
+      return this.e.reply(`${this.gameName}国际服兑换码来源暂时无法读取，请稍后再试`)
+    }
     if (codes.length == 0) return this.e.reply('未获取到兑换码')
 
     return this.replyCodeList(codes, gametype, 'hoyo', ['当前可用兑换码如下：'], [
@@ -349,7 +326,8 @@ export class exchange extends plugin {
       url = 'https://gamewith.jp/petitplanet/590708'
     }
 
-    let response = await fetch(url)
+    let response = await fetch(url, { signal: AbortSignal.timeout(10_000) })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
     let res = await response.text()
     // 过滤掉注释
     res = res.replace(/<!--(.|[\r\n])*?-->/g, "")
@@ -475,19 +453,19 @@ export class exchange extends plugin {
       let code = codes[i]
       try {
         let res = await mysApi.getData('useCdk', { cdk: code })
-        res = await mysInfo.checkCode(res, 'useCdk', mysApi, { cdk: code }, true)
+        res = await checkCdkResponse(mysInfo, res, mysApi, { cdk: code })
         const result = this.formatCdkResult(code, res)
         // 【移植自新(1)版】遇到 429：记下重试时间，剩余码不再提交，标记「限流暂缓」
-        if (batchOwner && result.status === 'rate_limited') {
+        if (result.status === 'rate_limited') {
           retryAt = Date.now() + getCdkRetryDelay(res.retryAfter)
-          result.message = '国服兑换接口暂时限流，不代表兑换码或 Cookie 有问题。请稍后使用原按钮重试，勿频繁点击。'
+          if (batchOwner) result.message = '兑换接口暂时限流，请稍后使用原按钮重试，勿频繁点击。'
           results.push(result)
           for (const deferred of codes.slice(i + 1)) {
             results.push({
               code: deferred,
               status: 'rate_limited',
               statusText: '限流暂缓',
-              message: '因接口限流，本码尚未提交。请稍后使用原按钮重试。',
+              message: batchOwner ? '因接口限流，本码尚未提交。请稍后使用原按钮重试。' : '因接口限流，本码尚未提交。请稍后重新发送未兑换的码。',
               retcode: null,
               raw: null
             })

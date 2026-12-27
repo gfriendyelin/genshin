@@ -1,0 +1,49 @@
+import { UserDB, MysUserDB } from './db/index.js'
+import Cfg from './Cfg.js'
+
+/**
+ * 按当前绑定关系读取指定游戏。使用现有 ORM 的只读查询，避免依赖签到游戏列表。
+ * 出错直接中止本轮，绝不能拿不完整的账号集合执行解绑清理。
+ */
+export async function readExchangeAccounts (games) {
+  const excluded = Cfg.getConfig('banuid')
+  const cks = Object.fromEntries(games.map(game => [game, {}]))
+  const users = await UserDB.findAll({ attributes: ['id', 'ltuids'], raw: true })
+  const bindings = new Map()
+  for (const { id, ltuids } of users) {
+    if (!id || !ltuids) continue
+    for (const key of String(ltuids).split(',')) {
+      const ltuid = key.trim()
+      if (ltuid && !bindings.has(ltuid)) bindings.set(ltuid, id)
+    }
+  }
+
+  const ids = [...bindings.keys()]
+  for (let offset = 0; offset < ids.length; offset += 500) {
+    const rows = await MysUserDB.findAll({
+      attributes: ['ltuid', 'uids', 'ck', 'device'],
+      where: { ltuid: ids.slice(offset, offset + 500) },
+      raw: true
+    })
+    for (const row of rows) {
+      const qq = bindings.get(String(row.ltuid))
+      if (!qq || !row.ck) continue
+      const uids = typeof row.uids === 'string' ? JSON.parse(row.uids) : row.uids
+      if (!uids || typeof uids !== 'object' || Array.isArray(uids)) throw new Error('角色列表格式异常')
+      for (const game of games) {
+        const list = uids[game] ?? []
+        if (!Array.isArray(list)) throw new Error('角色列表格式异常')
+        for (const value of list) {
+          const uid = String(value)
+          if (!/^\d+$/.test(uid)) throw new Error('角色 UID 格式异常')
+          if (excluded[game]?.some(id => String(id) === uid)) continue
+          cks[game][uid] = {
+            qq, uid, ltuid: row.ltuid, device_id: row.device,
+            ck: Cfg.setCk(row.ck, row.device)
+          }
+        }
+      }
+    }
+  }
+  return cks
+}

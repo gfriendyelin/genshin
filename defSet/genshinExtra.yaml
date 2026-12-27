@@ -1,0 +1,17 @@
+# 由 genshin 的配置初始化流程复制到 config/genshinExtra.yaml。
+# 旧版 config.yaml 已设置的同名字段优先生效。可在锅巴面板维护。
+menuTheme: sigewinne
+autoExchangeEnable: false
+autoExchangeMorning: "10:30"
+autoExchangeAfternoon: "14:30"
+autoExchangeEvening: "22:30"
+autoExchangeMaxAttempts: 4
+autoExchangeRetryIntervals: "5,10,15"
+autoExchangeInterval: 6000
+autoExchangeConcurrency: 3
+autoExchangeAllowUnverified: true
+autoExchangePushGroup: []
+autoExchangeDeviceAutoGenerate: true
+autoExchangeDeviceAutoReplace: true
+autoExchangeDeviceReplaceLimit: 1
+autoExchangeDeviceCheckInterval: 10
