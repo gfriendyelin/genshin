@@ -28,13 +28,13 @@
       <svg><use href="#shine"/></svg><svg><use href="#shine"/></svg><svg><use href="#shine"/></svg>
     </div>
     <div class="heading">
-      <div class="eyebrow"><svg><use href="#shine"/></svg> GENSHIN <i></i> 指令手册</div>
+      <div class="eyebrow"><svg><use href="#shine"/></svg> GENSHIN {{if subtitle}}<i></i> {{subtitle}}{{/if}}</div>
       <h1 class="{{if title.length > 5}}long{{/if}}">{{title}}</h1>
       {{if home}}
-      <p class="intro">在 #genshin菜单 后加分类编号</p>
-      <div class="sample"><b>{{example}}</b><svg class="line"><use href="#arrow"/></svg>兑换码</div>
+      {{if intro}}<p class="intro">{{intro}}</p>{{/if}}
+      {{if example}}<div class="sample"><b>{{example}}</b><svg class="line"><use href="#arrow"/></svg>{{exampleTitle}}</div>{{/if}}
       {{else}}
-      <div class="crumb">{{if restricted}}{{restricted}}　·　{{/if}}{{if parent}}{{parent.title}}{{else}}功能总览{{/if}}　/　{{number}}</div>
+      <div class="crumb">{{if restricted}}{{restricted}}　·　{{/if}}{{if parent}}{{parent.title}}{{else}}{{homeTitle}}{{/if}}　/　{{number}}</div>
       {{/if}}
     </div>
     <svg class="swell" viewBox="0 0 1040 79" preserveAspectRatio="none">
@@ -57,11 +57,14 @@
       </article>
       {{/each}}
     </section>
+    {{if quick.length}}
     <div class="quick"><svg><use href="#shine"/></svg><strong>快捷入口</strong>
-      <span>{{entry}} 抽卡</span><i></i><span>{{entry}} 前缀</span>
+      {{each quick item idx}}{{if idx}}<i></i>{{/if}}<span>{{item.command}} · {{item.title}}</span>{{/each}}
     </div>
+    {{/if}}
     {{else}}
-    <div class="tip">{{tip}}</div>
+    {{if tip}}<div class="tip">{{tip}}</div>{{/if}}
+    {{if empty}}<div class="tip">本页暂时没有可显示的指令。</div>{{/if}}
     {{if status.length}}<div class="status">{{each status value}}<b>{{value}}</b>{{/each}}</div>{{/if}}
     {{each groups group}}
     <section class="sheet">
@@ -86,7 +89,7 @@
     <div class="return">{{if parent}}上一级 <b>{{parent.command}}</b> <i></i> {{/if}}首页 <b>{{entry}}</b></div>
     {{/if}}
   </main>
-  <footer><i></i><svg><use href="#shine"/></svg><span>GENSHIN</span><svg><use href="#shine"/></svg><i></i></footer>
+  {{if footer}}<footer><i></i><svg><use href="#shine"/></svg><span>{{footer}}</span><svg><use href="#shine"/></svg><i></i></footer>{{/if}}
 </div>
 </body>
 </html>

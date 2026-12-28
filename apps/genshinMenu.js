@@ -1,7 +1,8 @@
 import plugin from '../../../lib/plugins/plugin.js'
 import Cfg from '../model/Cfg.js'
 import { getGenshinConfig } from '../model/GenshinExtras.js'
-import { buildMenu, menuReg, textMenu } from '../model/menu/menu.js'
+import { buildMenu, textMenu } from '../model/menu/menu.js'
+import { menuStore } from '../model/menu/store.js'
 
 export class GenshinMenu extends plugin {
   constructor () {
@@ -10,12 +11,13 @@ export class GenshinMenu extends plugin {
       dsc: '插件指令分类、游戏前缀和功能状态',
       event: 'message',
       priority: (Number(Cfg.getConfig('config').priority) || 0) - 1,
-      rule: [{ reg: menuReg, fnc: 'showMenu' }]
+      // TRSS 缓存插件实例；getter 确保保存后连旧实例也使用新触发词。
+      rule: [{ get reg () { return menuStore.active().reg }, fnc: 'showMenu' }]
     })
   }
 
   async showMenu (e = this.e) {
-    const page = buildMenu(e, getGenshinConfig())
+    const page = buildMenu(e, getGenshinConfig(), menuStore.active())
     if (!page) return false
     if (page.error) return e.reply(page.error)
     let image

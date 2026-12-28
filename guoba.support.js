@@ -1,5 +1,8 @@
 import Cfg from './model/Cfg.js'
 import { getGenshinConfig, saveExtra } from './model/GenshinExtras.js'
+import { menuSchemas } from './model/menu/guoba.js'
+import { menuStore } from './model/menu/store.js'
+import { MenuError } from './model/menu/settings.js'
 import _ from 'lodash'
 
 // 不同宿主/适配器保存群列表的位置不同：全局 Bot.gl、Bot.gml，或账号对象 Bot[uin].gl/gml。
@@ -58,7 +61,7 @@ export function supportGuoba() {
       link: 'https://github.com/kissnavel/genshin',
       isV3: true,
       isV2: false,
-      description: '提供genshin插件体力、签到等部分功能的配置',
+      description: '配置 genshin 的帮助菜单、体力、签到、兑换等功能',
       // 显示图标，此为个性化配置
       // 图标可在 https://icon-sets.iconify.design 这里进行搜索
       icon: 'bx:atom',
@@ -74,15 +77,6 @@ export function supportGuoba() {
         {
           component: 'SOFT_GROUP_BEGIN',
           label: '插件设置'
-        },
-        {
-          field: 'config.menuTheme',
-          label: '功能菜单背景',
-          bottomHelpMessage: '发送 #genshin菜单 打开。可在指令后加 可莉 或 希格雯 临时预览另一种主题。',
-          component: 'Select',
-          componentProps: {
-            options: [{ label: '希格雯', value: 'sigewinne' }, { label: '可莉', value: 'klee' }]
-          }
         },
         {
           field: 'config.priority',
@@ -138,6 +132,7 @@ export function supportGuoba() {
           bottomHelpMessage: '是否开启星铁深渊、模拟宇宙、差分宇宙和货币战争查询',
           component: 'Switch',
         },
+        ...menuSchemas(),
         {
           component: 'SOFT_GROUP_BEGIN',
           label: '自动兑换码设置'
@@ -784,18 +779,42 @@ export function supportGuoba() {
           api: Cfg.getConfig('api'),
           white: Cfg.getConfig('white'),
           config: getGenshinConfig(),
+          menu: menuStore.form(),
           banuid: Cfg.getConfig('banuid')
         }
       },
       // 设置配置的方法（前端点确定后调用的方法）
       setConfigData(data, { Result }) {
-        for (const key in data) {
-          let split = key.split('.')
-          if (split[0] === 'config' && saveExtra(split[1] || '', data[key])) continue
-          let config = Cfg.getConfig(split[0])
-          if (_.isEqual(config[split[1]], data[key])) continue
-          config[split[1]] = data[key]
-          Cfg.setConfig(split[0], config)
+        // 锅巴通常提交平铺键；同时兼容按配置组提交的前端。先校验菜单，再更新现有配置。
+        const menu = Object.create(null)
+        const fields = new Map()
+        function collect (group, key, value) {
+          if (!key || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(key) || ['prototype', 'constructor'].includes(key)) return
+          if (group === 'menu') menu[key] = value
+          else if (['config', 'api', 'white', 'banuid'].includes(group)) fields.set(group + '.' + key, value)
+        }
+        for (const [name, value] of Object.entries(data)) {
+          const [group, key] = name.split('.')
+          if (key) collect(group, key, value)
+          else if (_.isPlainObject(value)) for (const [k, v] of Object.entries(value)) collect(group, k, v)
+        }
+        if (menu.reset === 'all') fields.set('config.menuTheme', 'sigewinne')
+        const theme = fields.get('config.menuTheme')
+        if (fields.has('config.menuTheme') && !['sigewinne', 'klee', '希格雯', '可莉'].includes(theme)) return Result.error('请选择有效的菜单背景')
+        try {
+          if (Object.keys(menu).length) menuStore.save(menu)
+        } catch (err) {
+          if (err instanceof MenuError) return Result.error(err.message)
+          console.error('[genshin菜单] 保存失败', err)
+          return Result.error('帮助菜单保存失败，请检查配置目录权限和剩余空间。')
+        }
+        for (const [key, value] of fields) {
+          const [group, field] = key.split('.')
+          if (group === 'config' && saveExtra(field, value)) continue
+          const config = Cfg.getConfig(group)
+          if (_.isEqual(config[field], value)) continue
+          config[field] = value
+          Cfg.setConfig(group, config)
         }
         return Result.ok({}, '保存成功~')
       },
