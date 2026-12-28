@@ -88,7 +88,7 @@ test('压缩缺失或异常时保留原图；极速由宿主直出；双缓存�
   await assert.rejects(readdir(dir), { code: 'ENOENT' })
 })
 
-test('搜索不写磁盘；失败和外部路径不缓存；后台量化只保留较小结果', async t => {
+test('搜索不写磁盘；失败和外部路径不缓存；首次量化只保留较小结果', async t => {
   const { dir, create } = await fixture(t)
   const app = create({ loadSharp: async () => () => ({
     resize () { return this }, png (opts) { assert.equal(opts.colours, 256); return this }, toBuffer () { return png }
@@ -99,9 +99,27 @@ test('搜索不写磁盘；失败和外部路径不缓存；后台量化只保�
   assert.equal(await app.get(page, {}, () => link), link)
   assert.equal(await app.get(page, {}, () => false), false)
   const large = Buffer.concat([png.subarray(0, 20), Buffer.alloc(100), png.subarray(20)])
-  assert.deepEqual(await app.get(page, {}, () => ({ type: 'image', data: { file: large } })), large)
+  assert.deepEqual(await app.get(page, {}, () => ({ type: 'image', data: { file: large } })), png)
   await app.flush()
   assert.deepEqual(await app.get(page, {}), png)
+  await assert.rejects(readdir(dir), { code: 'ENOENT' })
+})
+
+test('智能高清首次请求等待压缩后再返回，缓存版本更新后不复用旧图', async t => {
+  const { dir, create } = await fixture(t)
+  const compressed = Buffer.from('compressed-image')
+  let calls = 0
+  const app = create({ loadSharp: async () => () => ({
+    resize () { return this },
+    png () { return this },
+    toBuffer () { return compressed }
+  }) })
+  const result = await app.get(view, { imageDisk: false }, () => { calls++; return png })
+  assert.deepEqual(result, compressed)
+  assert.equal(calls, 1)
+  assert.deepEqual(await app.get(view, { imageDisk: false }, () => { calls++; return png }), compressed)
+  assert.equal(calls, 1)
+  await app.flush()
   await assert.rejects(readdir(dir), { code: 'ENOENT' })
 })
 

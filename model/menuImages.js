@@ -9,7 +9,7 @@ import { imageSettings } from './imageSettings.js'
 // 只提取完整的单张图片，绝不打开消息段中的文件路径或网络地址。
 function extract (result) {
   const item = Array.isArray(result) && result.length === 1 ? result[0] : result
-  let data = item?.type === 'image' ? item.file ?? item.data?.file : item
+  let data = item?.type === 'image' ? item.file ?? item.data?.file ?? item.data : item
   if (typeof data === 'string') {
     const raw = data.replace(/^(?:base64:\/\/|data:image\/(?:jpeg|png);base64,)/i, '')
     if (!/^(?:iVBORw0KGgo|\/9j\/)/.test(raw)) return
@@ -71,7 +71,7 @@ export function createMenuImages (name, template, {
     const art = page.theme === 'klee' ? 'klee' : 'sigewinne'
     const resourcesVersion = [...files, new URL(`${folder}/${art}.webp`, resources)].map(stamp)
     const view = { ...page, saveId: undefined }
-    return createHash('sha256').update(JSON.stringify(['menu-v1', name, mode, width, resourcesVersion, view])).digest('hex')
+    return createHash('sha256').update(JSON.stringify(['menu-v2', name, mode, width, resourcesVersion, view])).digest('hex')
   }
 
   async function get (page, settings, render, warming = false) {
@@ -80,7 +80,11 @@ export function createMenuImages (name, template, {
     let mode = cfg.imageCompress ? cfg.imageMode : 'lossless'
     if (mode === 'smart') {
       codec ??= Promise.resolve().then(loadSharp).catch(err => { warn('未加载 sharp，使用原图 PNG 缓存', err); return null })
-      if (!(await codec)) mode = 'lossless'
+      if (!(await codec)) {
+        // sharp 是可选依赖。没有它时仍让渲染器尝试输出 JPEG，不能静默退回到每次都发送原图。
+        mode = 'fast'
+        warn('未加载 sharp，智能高清改用渲染器 JPEG 回退')
+      }
     }
     const key = fingerprint(page, mode, cfg.imageWidth)
     // 用户搜索结果不写本插件的磁盘缓存。
@@ -95,26 +99,25 @@ export function createMenuImages (name, template, {
       if (mode === 'fast') Object.assign(data, { imgType: 'jpeg', quality: 90 })
       const raw = await render(name, template, data, { retType: 'base64', scale: 1 })
       const input = extract(raw)
-      if (!input) return raw
+    if (!input) {
+      warn('渲染器返回的不是可处理的单张 PNG/JPEG，按原结果发送')
+      return raw
+    }
       const convert = async () => {
-        if (mode !== 'smart' || input[0] !== 0x89) return input
-        try { return await palette(await codec, input, cfg.imageWidth) } catch (err) {
+        if (mode !== 'smart' || input[0] !== 0x89) return { data: input, cacheable: true }
+        try { return { data: await palette(await codec, input, cfg.imageWidth), cacheable: true } } catch (err) {
           warn('图片压缩失败，使用原图', err)
-          return input
+          // 不把压缩失败的原图写进 smart 缓存，否则修好依赖后仍会一直命中失败结果。
+          return { data: input, cacheable: false }
         }
       }
-      if (!cfg.imageMemory && !disk) return convert()
-
-      // 首次点单先返回截图；后台串行压缩并写盘，避免同时量化多张大图拖慢消息处理。
-      // 压缩未完成时相同请求仍复用本次截图。队列繁忙时宁可跳过缓存，不无限保留原图。
-      if (queued >= 6) return input
-      queued++
-      background = background.then(async () => {
-        const bytes = await convert()
-        await cache.put(key, bytes, disk)
-      }).catch(err => warn('图片缓存写入失败', err)).finally(() => { queued-- })
-      finish = background
-      return input
+      const converted = await convert()
+      // 先完成压缩再发送。之前这里直接返回 input，导致用户第一次、并发中的请求必定收到原图。
+      if ((!cfg.imageMemory && !disk) || !converted.cacheable) return converted.data
+      const write = Promise.resolve(cache.put(key, converted.data, disk)).catch(err => warn('图片缓存写入失败', err))
+      background = Promise.all([background, write]).then(() => {})
+      finish = write
+      return converted.data
     }
     let finish
     busy++
