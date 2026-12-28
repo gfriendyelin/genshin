@@ -18,6 +18,7 @@ test('内置分类与全部条目的编号、开关和字段可回读', () => {
   assert.equal(new Set(rows.map(r => r.id)).size, 152)
   const fields = menuSchemas().filter(s => s.field?.startsWith('menu.'))
   assert.deepEqual(fields.map(x => x.field.slice(5)).sort(), [...Object.keys(cfg), 'revision', 'reset'].sort())
+  assert.equal(menuSchemas().filter(s => s.component === 'Divider').length, 11)
   for (const field of fields.filter(s => s.component === 'GSubForm')) {
     const keys = field.componentProps.schemas.map(s => s.field)
     for (const r of cfg[field.field.slice(5)]) assert.deepEqual([...keys].sort(), Object.keys(r).sort())
@@ -36,7 +37,9 @@ test('入口、别名、主题和导航按钮保留原逻辑', () => {
       const p = query('可莉 ' + id, r)
       if (p.error) continue
       if (id !== '0') count++
+      assert.doesNotMatch(textMenu(p), /genshin/i)
       for (const b of [...p.buttons, ...p.quick]) {
+        assert.match(b.command, /^#原神菜单可莉\S*$/)
         const destination = show(b.command, r)
         assert.equal(destination.id, b.id)
         assert.equal(destination.theme, 'klee')
@@ -108,7 +111,10 @@ test('新增分类与分组、改名、删除、单页和整套恢复可往返�
   assert.match(textMenu(query('新标题', 0, restoreMenu(menuDiff(reset)))), /#别的插件/)
   const removed = editMenu(reset, { categories: reset.categories.slice(1) })
   assert.deepEqual(removed.customItems, [])
-  assert.deepEqual(editMenu(removed, { reset: 'all' }), initial)
+  // 整套恢复显式覆盖旧版可莉背景，而首次读取沿用旧配置。
+  const clean = editMenu(removed, { reset: 'all' })
+  assert.deepEqual(clean, { ...initial, theme: 'sigewinne' })
+  assert.equal(query('', 0, clean, { menuTheme: 'klee' }).theme, 'sigewinne')
 })
 
 test('只记录实际改动，默认说明、不同条目和校验失败的输入不被覆盖', () => {
@@ -118,7 +124,7 @@ test('只记录实际改动，默认说明、不同条目和校验失败的输�
   assert.equal(cfg.items2[0].cmd, '#签到')
   assert.throws(() => editMenu(cfg, { items2: [{ cmd: '', desc: '空指令' }] }), /指令示例/)
   assert.throws(() => editMenu(cfg, { items2: [{ cmd: '#1', desc: '[CQ:at,qq=all]' }] }), /消息码/)
-  assert.throws(() => editMenu(cfg, { categories: [] }), /至少一个/)
+  assert.throws(() => editMenu(cfg, { categories: [] }), /至少.*一个.*首页分类/)
   assert.throws(() => editMenu(cfg, { customItems: [{ page: '不存在', cmd: '#1', desc: '说明' }] }), /找不到/)
   assert.deepEqual(menuDiff(cfg), patch)
 })

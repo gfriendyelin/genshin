@@ -1,0 +1,19 @@
+/* 菜单 2.0：可变长度的标题、指令和跳转链接。颜色、字体沿用双主题。 */
+.eyebrow i,.prefixes b{flex:none}
+.eyebrow span,.sample b,.return b,.quick span,.prefixes div,footer span,.ribbon span{min-width:0;overflow-wrap:anywhere}
+.crumb{display:block}
+.prefixes{flex-wrap:wrap;gap:16px}
+.entry span:only-child{grid-column:1/-1}
+article.wide .tileTitle b{padding-right:92px}
+article.wide:nth-child(odd):last-child .tileTitle{padding-right:92px}
+.quick strong{display:flex;align-items:center;gap:12px}
+.quick:not(.many) span+span{border-left:2px solid var(--hint);padding-left:16px}
+.quick.many{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.quick.many strong{grid-column:1/-1}
+.quick.many span{background:#ffffffba;border-radius:16px;padding:15px 18px;font-size:24px}
+.quick.many span:last-child:nth-child(even){grid-column:1/-1}
+.related span{white-space:normal;overflow-wrap:anywhere}
+.pager{margin-top:26px}
+.pager div{background:linear-gradient(115deg,#fff,var(--light));border-color:#ffffffc9}
+.pager b{color:var(--accent)}
+footer{text-align:center}

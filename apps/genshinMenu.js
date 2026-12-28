@@ -1,13 +1,13 @@
 import plugin from '../../../lib/plugins/plugin.js'
 import Cfg from '../model/Cfg.js'
 import { getGenshinConfig } from '../model/GenshinExtras.js'
-import { buildMenu, textMenu } from '../model/menu/menu.js'
+import { buildMenu, groupFlags, textMenu } from '../model/menu/menu.js'
 import { menuStore } from '../model/menu/store.js'
 
 export class GenshinMenu extends plugin {
   constructor () {
     super({
-      name: 'genshin·功能菜单',
+      name: '原神·功能菜单',
       dsc: '插件指令分类、游戏前缀和功能状态',
       event: 'message',
       priority: (Number(Cfg.getConfig('config').priority) || 0) - 1,
@@ -17,7 +17,19 @@ export class GenshinMenu extends plugin {
   }
 
   async showMenu (e = this.e) {
-    const page = buildMenu(e, getGenshinConfig(), menuStore.active())
+    let menu = menuStore.active()
+    if (!menu.parse(String(e.msg || ''))) return false
+    const config = { ...getGenshinConfig() }
+    if (e.isGroup && menu.cfg.offMode !== 'show' && [...menu.rows.values()].some(rows => rows.some(r => ['news', 'announce', 'activity'].includes(r.feature)))) {
+      try {
+        const { default: gsCfg } = await import('../model/gsCfg.js')
+        Object.assign(config, groupFlags(e, gsCfg.getConfig('mys', 'pushNews')))
+      } catch (err) {
+        globalThis.logger?.warn?.('[原神菜单] 群推送状态不可用：' + err.name)
+      }
+      menu = menuStore.active()
+    }
+    const page = buildMenu(e, config, menu)
     if (!page) return false
     if (page.error) return e.reply(page.error)
     let image
@@ -25,30 +37,27 @@ export class GenshinMenu extends plugin {
       const render = this.renderImg?.bind(this) || e.runtime?.render?.bind(e.runtime)
       if (render) image = await render('genshin', 'genshinMenu/menu', page, { retType: 'base64', scale: 1 })
     } catch (error) {
-      logger.warn(`[genshin菜单] 图片渲染失败：${error.message}`)
+      globalThis.logger?.warn?.(`[原神菜单] 图片渲染失败：${error.message}`)
     }
     const body = image || textMenu(page)
-    if (typeof segment !== 'undefined' && typeof segment.button === 'function') {
+    if (page.buttons.length && typeof segment !== 'undefined' && typeof segment.button === 'function') {
       try {
         const rows = []
-        for (let i = 0; i < page.buttons.length; i += 3) {
-          rows.push(page.buttons.slice(i, i + 3).map(item => ({
-            text: item.id === '0' ? '返回首页' : item.title,
-            callback: item.command
-          })))
+        for (let i = 0; i < page.buttons.length; i += page.buttonColumns) {
+          rows.push(page.buttons.slice(i, i + page.buttonColumns).map(item => ({ text: item.title, callback: item.command })))
         }
         const buttons = segment.button(...rows)
         if (buttons) {
           const result = await e.reply([body, buttons])
-          if (result !== false) return result
+          if (result !== false && result != null) return result
         }
       } catch (error) {
-        logger.warn(`[genshin菜单] 导航按钮不可用：${error.name}`)
+        globalThis.logger?.warn?.(`[原神菜单] 导航按钮不可用：${error.name}`)
       }
     }
     try {
       const sent = await e.reply(body)
-      if (!image || sent !== false) return sent
+      if (!image || (sent !== false && sent != null)) return sent
     } catch (error) {
       if (!image) throw error
     }

@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <link rel="stylesheet" href="{{_res_path}}genshinMenu/menu.css">
+  <link rel="stylesheet" href="{{_res_path}}genshinMenu/navigation.css">
 </head>
 <body>
 <div id="container" class="{{theme}} {{if home}}home{{else}}detail{{/if}}">
@@ -28,13 +29,15 @@
       <svg><use href="#shine"/></svg><svg><use href="#shine"/></svg><svg><use href="#shine"/></svg>
     </div>
     <div class="heading">
-      <div class="eyebrow"><svg><use href="#shine"/></svg> GENSHIN {{if subtitle}}<i></i> {{subtitle}}{{/if}}</div>
+      {{if brand || subtitle}}
+      <div class="eyebrow"><svg><use href="#shine"/></svg>{{if brand}}<span>{{brand}}</span>{{/if}}{{if brand && subtitle}}<i></i>{{/if}}{{if subtitle}}<span>{{subtitle}}</span>{{/if}}</div>
+      {{/if}}
       <h1 class="{{if title.length > 5}}long{{/if}}">{{title}}</h1>
       {{if home}}
       {{if intro}}<p class="intro">{{intro}}</p>{{/if}}
       {{if example}}<div class="sample"><b>{{example}}</b><svg class="line"><use href="#arrow"/></svg>{{exampleTitle}}</div>{{/if}}
       {{else}}
-      <div class="crumb">{{if restricted}}{{restricted}}　·　{{/if}}{{if parent}}{{parent.title}}{{else}}{{homeTitle}}{{/if}}　/　{{number}}</div>
+      <div class="crumb">{{if restricted}}{{restricted}}　·　{{/if}}{{if parent}}{{parent.title}}{{else}}{{homeTitle}}{{/if}}　/　{{number}}{{if pageLabel}}　·　{{pageLabel}}{{/if}}</div>
       {{/if}}
     </div>
     <svg class="swell" viewBox="0 0 1040 79" preserveAspectRatio="none">
@@ -44,13 +47,15 @@
   </header>
   <main>
     {{if home}}
+    {{if prefixes.length}}
     <div class="prefixes">
       {{each prefixes prefix}}<div><b>{{prefix[0]}}</b>{{prefix[1]}}</div>{{/each}}
     </div>
-    <div class="ribbon"><span>功能分类</span><i></i><em>INDEX</em></div>
+    {{/if}}
+    <div class="ribbon"><span>{{section}}</span><i></i><em>{{pageLabel || 'INDEX'}}</em></div>
     <section class="tiles">
       {{each links item}}
-      <article>
+      <article class="{{if item.number.length > 2}}wide{{/if}}">
         <div class="badge"><svg class="line"><use href="#{{item.icon}}"/></svg></div>
         <div class="tileTitle"><b>{{item.title}}</b><small>{{item.caption}}</small></div>
         <span class="num">{{item.number}}</span>
@@ -58,8 +63,8 @@
       {{/each}}
     </section>
     {{if quick.length}}
-    <div class="quick"><svg><use href="#shine"/></svg><strong>快捷入口</strong>
-      {{each quick item idx}}{{if idx}}<i></i>{{/if}}<span>{{item.command}} · {{item.title}}</span>{{/each}}
+    <div class="quick {{if quick.length > 2}}many{{/if}}"><strong><svg><use href="#shine"/></svg>快捷入口</strong>
+      {{each quick item}}<span>{{item.command}} · {{item.title}}</span>{{/each}}
     </div>
     {{/if}}
     {{else}}
@@ -71,7 +76,7 @@
       <h2><svg><use href="#shine"/></svg>{{group.title}}<i></i></h2>
       {{each group.rows item}}
       <div class="entry {{if item.off}}off{{/if}}">
-        <b>{{item.cmd}}</b>
+        {{if item.cmd}}<b>{{item.cmd}}</b>{{/if}}
         <span>{{if item.off}}<em>未开启</em>{{/if}}{{item.description}}</span>
       </div>
       {{/each}}
@@ -79,14 +84,30 @@
     {{/each}}
     {{if note}}<div class="note">{{note}}</div>{{/if}}
     {{if links.length}}
-    <div class="ribbon"><span>相关菜单</span><i></i><em>MORE</em></div>
+    <div class="ribbon"><span>子菜单</span><i></i><em>INDEX</em></div>
     <section class="related">
       {{each links item}}
       <div><b>{{item.title}}</b><span>{{item.command}}</span><svg class="line"><use href="#arrow"/></svg></div>
       {{/each}}
     </section>
     {{/if}}
-    <div class="return">{{if parent}}上一级 <b>{{parent.command}}</b> <i></i> {{/if}}首页 <b>{{entry}}</b></div>
+    {{if related.length}}
+    <div class="ribbon"><span>相关菜单</span><i></i><em>MORE</em></div>
+    <section class="related">
+      {{each related item}}
+      <div><b>{{item.title}}</b><span>{{item.command}}</span><svg class="line"><use href="#arrow"/></svg></div>
+      {{/each}}
+    </section>
+    {{/if}}
+    {{/if}}
+    {{if prev || next}}
+    <nav class="related pager">
+      {{if prev}}<div><b>上一页</b><span>{{prev}}</span></div>{{/if}}
+      {{if next}}<div><b>下一页</b><span>{{next}}</span></div>{{/if}}
+    </nav>
+    {{/if}}
+    {{if !home && (parent || showHome)}}
+    <div class="return">{{if parent}}上一级 <b>{{parent.command}}</b>{{/if}}{{if parent && showHome}}<i></i>{{/if}}{{if showHome}}首页 <b>{{entry}}</b>{{/if}}</div>
     {{/if}}
   </main>
   {{if footer}}<footer><i></i><svg><use href="#shine"/></svg><span>{{footer}}</span><svg><use href="#shine"/></svg><i></i></footer>{{/if}}

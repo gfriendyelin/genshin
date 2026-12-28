@@ -1,91 +1,154 @@
-import { access, builtins, menuIndex, normalize, parts, restoreMenu } from './settings.js'
-
-const themeNames = { 可莉: 'klee', 希格雯: 'sigewinne' }
-const flags = new Map()
-for (const p of builtins.values()) {
-  for (const [, rows] of p.groups) {
-    for (const [id, , , flag] of rows) if (flag) flags.set(id, flag.split('+'))
-  }
-}
+import { access, builtins, byOrder, menuIndex, prefixes } from './definitions.js'
+import { restoreMenu } from './settings.js'
+import { pathPart, router, themes } from './routing.js'
 
 export function compileMenu (cfg) {
-  // 自定义入口仅接受经过白名单校验的字面量，参数前必须有空格，避免吞掉其他插件指令。
-  const extra = parts(cfg.triggers)
-  if (cfg.takeHelp) extra.push('#帮助')
-  const aliases = extra.length ? `|(?:${extra.join('|')})(?=$|[ \\t])` : ''
-  const reg = cfg.enabled ? new RegExp(`^(?:#(?:genshin|原神插件)(?:菜单|帮助)${aliases})[ \\t]*([^\\r\\n]{0,32})$`, 'i') : /^(?!)/
-  const root = { id: '0', title: cfg.title, scope: access[0] }
+  const index = menuIndex(cfg)
+  const root = { id: '0', title: cfg.title, scope: cfg.scope }
   const byId = new Map([root, ...cfg.categories].map(p => [p.id, p]))
-  return { cfg, reg, index: menuIndex(cfg), byId, root }
+  const levels = new Map()
+  function level (p) {
+    if (levels.has(p.id)) return levels.get(p.id)
+    const value = p.hidden ? Infinity : Math.max(access.indexOf(p.scope), p.parent ? level(byId.get(p.parent)) : 0)
+    levels.set(p.id, value)
+    return value
+  }
+  for (const p of byId.values()) level(p)
+  const rows = new Map(cfg.categories.map(p => [p.id, []]))
+  for (const origin of [...builtins.keys(), '']) {
+    for (const item of cfg[origin ? 'items' + origin : 'customItems']) {
+      // 移动展示位置时仍保留来源页的完整权限链，尤其是管理类条目。
+      const floor = Math.max(access.indexOf(item.scope), levels.get(origin) || 0)
+      if (!item.hidden) rows.get(item.page).push({ ...item, floor })
+    }
+  }
+  for (const list of rows.values()) list.sort(byOrder)
+  return { cfg, index, byId, root, levels, rows, ...router(cfg, index, byId) }
 }
-
 const original = compileMenu(restoreMenu())
 export const menuReg = original.reg
 
-export function buildMenu (event, config = {}, menu = original) {
-  const { cfg, index, byId, root, reg } = menu
-  const match = reg.exec(String(event.msg || ''))
-  if (!match) return null
-  const input = match[1].trim()
-  const temporary = input.match(/^(可莉|希格雯)/)?.[1]
-  const arg = normalize(input.slice(temporary?.length || 0))
-  const theme = themeNames[temporary] || (['可莉', 'klee'].includes(config.menuTheme) ? 'klee' : 'sigewinne')
-  const page = byId.get(index.get(arg || '0'))
-  const role = event.isMaster ? 2 : (event.isGroup && (event.member?.is_admin || event.member?.is_owner) ? 1 : 0)
-  const scope = p => access.indexOf(p.scope)
-  const canView = p => {
-    if (!p || p.hidden || scope(p) > role) return false
-    const parent = builtins.get(p.id)?.parent
-    return !parent || canView(byId.get(parent))
+export function groupFlags (e, settings) {
+  if (!e.isGroup || !settings || e.group_id == null || e.self_id == null) return {}
+  const result = {}
+  for (const [name, suffix] of Object.entries({ news: 'infoGroup', announce: 'announceGroup', activity: 'ActivityPush' })) {
+    result[name] = Object.entries(settings).some(([key, groups]) => {
+      const ids = groups?.[e.self_id]
+      return key.endsWith(suffix) && Array.isArray(ids) && ids.some(id => String(id) === String(e.group_id))
+    })
   }
-  if (!canView(page)) return { error: '没有可查看的这个分类，请发送 #genshin菜单 查看当前可用的功能。' }
-  const home = page === root
-  const base = builtins.get(page.id)
-  const command = id => ['#genshin菜单', temporary, id === '0' ? '' : id].filter(Boolean).join(' ')
-  const link = p => ({
-    id: p.id, number: p.id.padStart(2, '0'), title: p.title, key: builtins.get(p.id)?.key || p.title,
-    caption: p.caption || '', icon: p.icon || '', command: command(p.id)
-  })
-  const links = cfg.categories.filter(p => (home ? !builtins.get(p.id)?.parent : base?.links?.includes(p.id)) && canView(p)).map(link)
-  const parent = base?.parent ? link(byId.get(base.parent)) : null
-  const buttons = home ? links : [...links, ...(parent ? [parent] : []), link(root)]
-  const entries = home ? [] : cfg['items' + page.id] || cfg.customItems.filter(r => r.page === page.id)
+  return result
+}
+
+function groupsFor (rows, role, config, mode) {
   const grouped = new Map()
-  for (const row of entries) {
-    if (row.hidden || scope(row) > role) continue
-    const off = flags.get(row.id)?.some(key => !config[key]) || false
-    if (off && cfg.offMode === 'hide') continue
+  for (const row of rows || []) {
+    if (row.floor > role) continue
+    const off = mode !== 'show' && row.feature !== 'none' && row.feature.split('+').some(key =>
+      ['news', 'announce', 'activity'].includes(key) ? config[key] === false : !config[key])
+    if (off && mode === 'hide') continue
     if (!grouped.has(row.group)) grouped.set(row.group, [])
-    grouped.get(row.group).push({ cmd: row.cmd, description: row.desc, off })
+    grouped.get(row.group).push({ cmd: row.kind === 'text' ? '' : row.cmd, description: row.desc, off })
   }
-  const groups = Array.from(grouped, ([title, rows]) => ({ title, rows }))
-  const sample = links.find(p => p.id === '6') || links[0]
-  const quick = home ? ['5', '12'].map(id => byId.get(id)).filter(canView).map(link) : []
-  const restriction = Math.max(scope(page), parent ? scope(byId.get(parent.id)) : 0)
+  return Array.from(grouped, ([title, rows]) => ({ title, rows }))
+}
+
+// 跨页重复分组标题；能整组放到下一页时不拆组，超长组才分片。
+function paginate (groups, size) {
+  const pages = [[]]
+  let left = size
+  for (const group of groups) {
+    if (group.rows.length <= size && group.rows.length > left) left = 0
+    for (let i = 0; i < group.rows.length;) {
+      if (!left) { pages.push([]); left = size }
+      const rows = group.rows.slice(i, i + left)
+      pages.at(-1).push({ title: group.title, rows })
+      left -= rows.length
+      i += rows.length
+    }
+  }
+  return pages
+}
+
+function statusFor (id, config) {
   const status = []
-  if (page.id === '61' || page.id === '8') {
+  if (id === '61' || id === '8') {
     const slots = [config.autoExchangeMorning || '10:30', config.autoExchangeAfternoon || '14:30', config.autoExchangeEvening || '22:30']
     status.push('自动兑换' + (config.autoExchangeEnable ? '已开启' : '已关闭'), '北京时间 ' + slots.join(' / '))
   }
-  if (page.id === '8') status.push('游戏签到' + (config.AutoSign ? '已开启' : '已关闭'), '社区签到' + (config.AutobbsSign ? '已开启' : '已关闭'))
+  if (id === '8') status.push('游戏签到' + (config.AutoSign ? '已开启' : '已关闭'), '社区签到' + (config.AutobbsSign ? '已开启' : '已关闭'))
+  return status
+}
+
+export function buildMenu (event, config = {}, menu = original) {
+  const { cfg, byId, root, levels, rows, parse } = menu
+  const route = parse(String(event.msg || ''))
+  if (!route) return null
+  const admin = event.isGroup && (event.member?.is_admin === true || event.member?.is_owner === true || ['admin', 'owner'].includes(event.sender?.role))
+  const role = event.isMaster === true ? 2 : admin ? 1 : 0
+  const canView = id => levels.get(id) <= role
+  if (!canView('0')) return null
+  const { id, temporary, current, trail } = route
+  const entry = cfg.primary + temporary
+  const error = { error: `没有可查看的分类或页码，请发送 ${entry} 查看当前可用的功能。` }
+  if (!canView(id)) return error
+  const page = byId.get(id)
+  const home = page === root
+  const theme = themes[temporary] || (cfg.theme === 'inherit' ? (['可莉', 'klee'].includes(config.menuTheme) ? 'klee' : 'sigewinne') : cfg.theme)
+  const command = (key, n = 1, from = []) => entry + [...from, pathPart(key, n)].join('/')
+  const link = (p, label = '', cmd = command(p.id)) => ({
+    id: p.id, number: p.id.padStart(2, '0'), title: label || p.title, key: builtins.get(p.id)?.key || p.title,
+    caption: p.caption || '', icon: p.icon || '', command: cmd
+  })
+  const children = key => cfg.categories.filter(p => p.parent === key && canView(p.id))
+  const top = children('0')
+  const homeSize = cfg.paginate ? cfg.homeSize : 100
+  const pages = paginate(groupsFor(rows.get(id), role, config, cfg.offMode), cfg.paginate ? cfg.pageSize : 100)
+  const total = home ? Math.max(1, Math.ceil(top.length / homeSize)) : pages.length
+  if (current < 1 || current > total) return error
+  const groups = home ? [] : pages[current - 1]
+  const from = !home && (current > 1 || trail.length) ? [...trail, pathPart(id, current)] : []
+  const links = (home ? top.slice((current - 1) * homeSize, current * homeSize) : children(id))
+    .map(p => link(p, '', command(p.id, 1, from)))
+  const shortcuts = list => list.filter(r => !r.hidden && access.indexOf(r.scope) <= role && canView(r.target)).map(r => link(byId.get(r.target), r.label))
+  const quick = home && cfg.showQuick ? shortcuts(cfg.quick) : []
+  const related = !home && cfg.showRelated ? shortcuts(cfg.related.filter(r => r.source === id && byId.get(r.target).parent !== id)) : []
+  const homePage = Math.floor(top.indexOf(page) / homeSize) + 1
+  let parent = null
+  if (!home && cfg.showParent && (page.parent !== '0' || homePage > 1 || !cfg.showHome)) {
+    const back = trail.length ? entry + trail.join('/') : command(page.parent, Math.max(homePage, 1))
+    parent = link(byId.get(page.parent), '', back)
+  }
+  const prev = current > 1 ? command(id, current - 1, trail) : ''
+  const next = current < total ? command(id, current + 1, trail) : ''
+  const buttons = [...links, ...related]
+  if (prev) buttons.push({ id, title: '上一页', command: prev })
+  if (next) buttons.push({ id, title: '下一页', command: next })
+  if (parent) buttons.push({ ...parent, title: '上一级' })
+  if (!home && cfg.showHome) buttons.push(link(root, '返回首页'))
+  const sample = home && cfg.showExample ? (canView(cfg.example) ? link(byId.get(cfg.example)) : links[0]) : null
+  const status = cfg.showStatus ? statusFor(id, config) : []
   return {
-    home, theme, ...link(page), links, groups, buttons, parent,
-    entry: command('0'), example: sample?.command || '', exampleTitle: sample?.title || '', quick,
-    homeTitle: cfg.title, subtitle: cfg.subtitle, intro: cfg.intro, footer: cfg.footer,
-    tip: page.tip || '', note: page.note || '', status, empty: !home && !links.length && !groups.length && !status.length,
-    restricted: ['', '群管理', '主人专用'][restriction],
-    prefixes: [['#', '原神'], ['*', '星铁'], ['%', '绝区零'], ['，', '星布谷地'], ['！', '崩三']],
-    // 宿主会保留渲染用的 HTML。按页面、主题、权限和导航指令区分，重复打开可复用文件。
-    saveId: `menu-${page.id}-${theme}-${role}${temporary ? '-named' : ''}`
+    home, theme, ...link(page, '', command(id, current, trail)), links, groups, related, quick, parent, status, entry, prev, next, current, total,
+    pageLabel: cfg.showNumber && total > 1 ? `第${current}/${total}页` : '', showHome: cfg.showHome,
+    buttons: cfg.showButtons ? buttons : [], buttonColumns: cfg.buttonColumns,
+    example: sample?.command || '', exampleTitle: sample?.title || '',
+    brand: cfg.brand, section: cfg.section, homeTitle: cfg.title, subtitle: cfg.subtitle, footer: cfg.footer,
+    intro: cfg.intro.replaceAll('#原神菜单', cfg.primary).replaceAll('{主指令}', cfg.primary),
+    tip: page.tip || '', note: page.note || '', empty: !home && !links.length && !groups.length && !status.length && !related.length,
+    restricted: ['', '群管理', '主人专用'][levels.get(id)],
+    prefixes: cfg.showPrefixes ? Object.entries(prefixes).map(([key, [prefix]]) => [prefix, cfg['prefix_' + key]]) : [],
+    saveId: `menu-${id}-${current}-${theme}-${role}${temporary ? '-named' : ''}-${trail.map(s => parseInt(s.split('第')[1]) || 1).join('-')}-${['news', 'announce', 'activity'].map(k => config[k] == null ? 'x' : Number(config[k])).join('')}`
   }
 }
 
 export function textMenu (data) {
-  const lines = [`【${data.title}】${data.subtitle ? ' · ' + data.subtitle : ''}`]
+  const lines = [`【${data.title}】${data.pageLabel} ` + [data.brand, data.subtitle].filter(Boolean).join(' · ')]
   if (data.home) {
     if (data.intro) lines.push(data.intro)
     if (data.example) lines.push(`发送 ${data.example} 查看「${data.exampleTitle}」`)
-    lines.push(data.prefixes.map(([p, game]) => p + ' ' + game).join('   '))
+    if (data.prefixes.length) lines.push(data.prefixes.map(([p, game]) => p + ' ' + game).join('   '))
+    if (data.section) lines.push('◆ ' + data.section)
   } else {
     if (data.restricted) lines.push(data.restricted)
     if (data.tip) lines.push(data.tip)
@@ -94,13 +157,16 @@ export function textMenu (data) {
   if (data.status.length) lines.push(data.status.join(' · '))
   for (const group of data.groups) {
     lines.push('', '◆ ' + group.title)
-    for (const row of group.rows) lines.push((row.off ? '〔未开启〕' : '') + row.cmd + '　' + row.description)
+    for (const row of group.rows) lines.push((row.off ? '〔未开启〕' : '') + (row.cmd ? row.cmd + '　' : '') + row.description)
   }
   if (data.note) lines.push('', data.note)
   for (const item of data.links) lines.push(`${item.command} · ${item.title}${item.caption ? '　' + item.caption : ''}`)
   for (const item of data.quick) lines.push(`快捷入口：${item.command} · ${item.title}`)
+  for (const item of data.related) lines.push(`相关菜单：${item.command} · ${item.title}`)
+  if (data.prev) lines.push('上一页　' + data.prev)
+  if (data.next) lines.push('下一页　' + data.next)
   if (data.parent) lines.push('返回上级　' + data.parent.command)
-  if (!data.home) lines.push('返回首页　' + data.entry)
+  if (!data.home && data.showHome) lines.push('返回首页　' + data.entry)
   if (data.footer) lines.push('', data.footer)
   return lines.join('\n')
 }
