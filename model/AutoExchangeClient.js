@@ -1,0 +1,52 @@
+import fetch from 'node-fetch'
+import { games, matchesRole, regionType } from './AutoExchangeIdentity.js'
+import { exchangeResult } from './AutoExchangeResult.js'
+
+// 单次 HTTP 操作，不内嵌刷新、重发、设备注册或验证流程。响应原文不离开此层。
+async function request (phase, url, cookie, options = {}) {
+  const headers = { Accept: 'application/json', Cookie: cookie, ...options.headers }
+  try {
+    const res = await fetch(url.toString(), {
+      method: options.body ? 'POST' : 'GET', headers, body: options.body,
+      redirect: 'error', signal: AbortSignal.timeout(15_000), size: 256 * 1024
+    })
+    if (res.redirected || (res.url && res.url !== url.toString())) return exchangeResult(phase)
+    const challenge = res.headers.get('x-rpc-aigis')?.trim()
+    const meta = { http: res.status, retryAfter: res.headers.get('retry-after'), challenge: challenge && challenge !== '{}' }
+    if (res.ok && !meta.challenge) meta.payload = await res.json()
+    else res.body?.destroy?.()
+    const outcome = exchangeResult(phase, meta)
+    const retcode = meta.payload?.retcode
+    return { ...outcome, http: res.status, retcode: Number.isSafeInteger(retcode) ? retcode : undefined }
+  } catch {
+    return exchangeResult(phase)
+  }
+}
+
+export async function verifyExchangeRole (task, cookie) {
+  const url = new URL('https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie')
+  url.searchParams.set('game_biz', games[task.game].biz)
+  const result = await request('roles', url, cookie)
+  if (result.status !== 'roles') return result
+  return { status: matchesRole(result.roles, task) ? 'ready' : 'role_mismatch' }
+}
+
+export async function submitExchange ({ game, uid, code }, cookie, device) {
+  if (!cookie || regionType(game, uid) !== 'cn') return { status: 'account_mismatch' }
+  if (!/^[\p{L}\p{N}_-]{1,64}$/u.test(code)) return { status: 'invalid' }
+  const { host, biz, region } = games[game]
+  const fields = { cdkey: code, game_biz: biz, lang: 'zh-cn', region, uid: String(uid) }
+  const url = new URL(`https://${host}/common/apicdkey/api/webExchangeCdkey`)
+  const headers = { Referer: 'https://webstatic.mihoyo.com/' }
+  if (game === 'pet') {
+    url.pathname += 'Risk'
+    headers['Content-Type'] = 'application/json'
+    if (device.id && device.fp) {
+      headers['x-rpc-device_id'] = device.id
+      headers['x-rpc-device_fp'] = device.fp
+    }
+    return request('submit', url, cookie, { headers, body: JSON.stringify(fields) })
+  }
+  url.search = new URLSearchParams(fields).toString()
+  return request('submit', url, cookie, { headers })
+}

@@ -175,58 +175,49 @@ export function supportGuoba() {
         },
         {
           field: 'config.autoExchangeMaxAttempts',
-          label: '最大尝试次数',
-          bottomHelpMessage: '每个账号/游戏/兑换码的最大执行次数（首次+3次重试），默认4次。四次均失败后进入失败列表，不再自动无限重试。',
+          label: '最大提交次数',
+          bottomHelpMessage: '同一游戏、UID 和兑换码的总提交次数，包含首次和登录刷新后的提交。默认 3 次。只读预检失败另按相同上限计数。结果不明或要求验证时停止，需核实后手动重试。',
           component: 'InputNumber',
           required: true,
           componentProps: {
             min: 1,
-            placeholder: '4',
+            max: 10,
+            placeholder: '3',
           },
         },
         {
           field: 'config.autoExchangeRetryIntervals',
           label: '重试间隔（分钟）',
-          bottomHelpMessage: '失败后的重试间隔，单位分钟，用英文逗号分隔，默认 5,10,15：第1次失败后等5分钟、第2次等10分钟、第3次等15分钟。次数不足时按顺序取用。',
+          bottomHelpMessage: '允许重试时的等待分钟数，默认 5,10；超出列表沿用最后一项。服务端指定更长冷却时以服务端为准。',
           component: 'Input',
           required: true,
           componentProps: {
-            placeholder: '5,10,15',
+            placeholder: '5,10',
           },
         },
         {
-          field: 'config.autoExchangeDeviceAutoGenerate',
-          label: '设备ID自动生成',
-          bottomHelpMessage: 'CK 没有绑定设备ID时自动生成随机设备ID并写回CK，保证签到/兑换使用一致的设备信息；默认开启。',
+          field: 'config.autoExchangeVerifyRole',
+          label: '兑换前核实角色',
+          bottomHelpMessage: '默认开启。向官方查询绑定角色，核对游戏、区服与 UID。关闭后仍核对本地绑定，登录续期后仍强制在线核实。不生成或更换设备。',
           component: 'Switch',
         },
         {
-          field: 'config.autoExchangeDeviceAutoReplace',
-          label: '设备ID自动更换',
-          bottomHelpMessage: '只有明确识别到设备ID无效的业务错误时才自动更换设备ID并写回CK，401/403/网络错误/风控不会误判；默认开启。',
+          field: 'config.autoExchangeRefreshCk',
+          label: '登录失效自动刷新',
+          bottomHelpMessage: '仅明确未登录时，调用已有登录续期服务，每条任务最多一次。不会自动处理安全验证。',
           component: 'Switch',
         },
         {
-          field: 'config.autoExchangeDeviceReplaceLimit',
-          label: '设备ID更换次数',
-          bottomHelpMessage: '单个任务允许自动更换设备ID的最大次数，默认1次。更换不消耗兑换次数；超过上限仍失败则进入 device_wait 状态，不再无限生成。',
-          component: 'InputNumber',
-          required: true,
-          componentProps: {
-            min: 0,
-            placeholder: '1',
-          },
+          field: 'config.autoExchangeNotifyFailure',
+          label: '全部失败时通知',
+          bottomHelpMessage: '默认开启。关闭后，本批最终结果全部失败时静默，仍保留失败记录。',
+          component: 'Switch',
         },
         {
-          field: 'config.autoExchangeDeviceCheckInterval',
-          label: '设备异常检查间隔',
-          bottomHelpMessage: 'device_wait 账号的重新检查间隔，单位分钟，默认10分钟。只检查 Redis 中处于设备等待状态的账号，不扫描全部CK；CK 更新后自动重新检查。',
-          component: 'InputNumber',
-          required: true,
-          componentProps: {
-            min: 1,
-            placeholder: '10',
-          },
+          field: 'config.autoExchangeDebug',
+          label: '脱敏诊断日志',
+          bottomHelpMessage: '仅记录游戏、脱敏 UID、阶段、状态码、分类及次数；不输出请求内容、兑换码或凭据。',
+          component: 'Switch',
         },
         {
           field: 'config.autoExchangeAllowUnverified',
@@ -246,12 +237,12 @@ export function supportGuoba() {
         {
           field: 'config.autoExchangeInterval',
           label: '单码兑换间隔',
-          bottomHelpMessage: '单个兑换码之间的间隔（毫秒），默认6000，会叠加±30%随机抖动，最终不低于5200ms，值越大越安全',
+          bottomHelpMessage: '同一米游社账号跨游戏串行，提交间隔不少于 6000 毫秒。旧设置小于该值时仍按 6000 执行。',
           component: 'InputNumber',
           required: true,
           componentProps: {
-            min: 5200,
-            placeholder: '请输入毫秒数（最低5200）',
+            min: 6000,
+            placeholder: '请输入毫秒数（最低6000）',
           },
         },
         {
@@ -269,7 +260,7 @@ export function supportGuoba() {
         {
           field: 'config.autoExchangePushGroup',
           label: '兑换结果推送群',
-          bottomHelpMessage: '只推送各游戏的成功、失败、跳过次数和失败原因汇总。设置群后仅发到这些群，留空则私聊主人。',
+          bottomHelpMessage: '群聊仅发各游戏统计。失败明细单独私聊主人，UID 脱敏。留空则仅私聊主人一条汇总。',
           component: 'Select',
           componentProps: {
             allowAdd: true,
@@ -775,10 +766,17 @@ export function supportGuoba() {
       ],
       // 获取配置数据方法（用于前端填充显示数据）
       getConfigData() {
+        const config = getGenshinConfig()
         return {
           api: Cfg.getConfig('api'),
           white: Cfg.getConfig('white'),
-          config: getGenshinConfig(),
+          config: {
+            autoExchangeVerifyRole: true, autoExchangeRefreshCk: true,
+            autoExchangeNotifyFailure: true, autoExchangeDebug: false,
+            autoExchangeMaxAttempts: 3, autoExchangeRetryIntervals: '5,10',
+            ...config,
+            autoExchangeInterval: Math.max(6000, Number(config.autoExchangeInterval) || 6000)
+          },
           menu: menuStore.form(),
           banuid: Cfg.getConfig('banuid')
         }

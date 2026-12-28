@@ -1,0 +1,491 @@
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+import { test } from 'node:test'
+
+// 只替换云崽宿主、外部服务及存储。使用实际的分区、URL 构建、HTTP 分支和兑换分类。
+const stubs = new Map(Object.entries({
+  '../../../lib/plugins/plugin.js': 'export default class {}',
+  '../../../lib/common/common.js': 'export default { sleep(ms) { globalThis.waits.push(ms) } }',
+  '../../../lib/config/config.js': 'export default {masterQQ:[12345]}',
+  '../../../../lib/config/config.js': 'export default {}',
+  '../Cfg.js': 'export default { getConfig: () => ({}) }',
+  './Cfg.js': 'export default { getConfig: () => globalThis.excluded || {} }',
+  './db/index.js': `export const UserDB={findAll:()=>globalThis.dbUsers(),findByPk:id=>globalThis.dbUsers().find(u=>u.id===id)},
+    MysUserDB={findAll:()=>globalThis.dbRows(),findByPk:id=>globalThis.dbRows().find(r=>r.ltuid===id)}`,
+  '../model/GenshinExtras.js': 'export const getGenshinConfig = () => globalThis.settings, saveExtra = () => {}',
+  '../model/CnCodes.js': 'export const getCnCodes = null',
+  '../model/LiveCodes.js': 'export const getLiveCodes = null, hasLiveCodes = null',
+  '../model/SignTaskNotice.js': 'export const sendSignTaskNotice = (...a) => globalThis.notices.push(a)',
+  '../getDeviceFp.js': 'export default {}',
+  'node-fetch': 'export default (...args) => globalThis.fakeFetch(...args)',
+  lodash: 'export default {}', md5: 'export default () => "test"'
+}))
+const hooks = registerHooks({
+  resolve (specifier, context, next) {
+    if (!stubs.has(specifier)) return next(specifier, context)
+    return { url: 'data:text/javascript,' + encodeURIComponent(stubs.get(specifier)), shortCircuit: true }
+  }
+})
+const { autoExchange } = await import('../apps/autoExchange.js')
+const { default: MysApi } = await import('../model/mys/mysApi.js')
+const { exchangeResult } = await import('../model/AutoExchangeResult.js')
+const { exchangeCookie, regionType } = await import('../model/AutoExchangeIdentity.js')
+hooks.deregister()
+
+const login = (id, version = 'first') => `ltuid_v2=${id};account_id_v2=${id};account_mid_v2=fake;cookie_token_v2=v2_fake_${version};`
+const biz = { sr: 'hkrpg_cn', gs: 'hk4e_cn', zzz: 'nap_cn', pet: 'hyg_cn' }
+function fixture (t, responses, max = 3) {
+  const data = new Map(), queue = new Map(), requests = [], calls = [], logs = []
+  let now = 1_800_000_000_000
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(MysApi, 'refreshCk', () => ({ ok: false }))
+  globalThis.logger = Object.fromEntries(['warn', 'info', 'error', 'mark'].map(k => [k, msg => logs.push(msg)]))
+  globalThis.notices = []
+  globalThis.waits = []
+  globalThis.accounts = { gs: {}, sr: {}, zzz: {}, pet: {} }
+  globalThis.excluded = {}
+  globalThis.dbRows = () => {
+    const rows = new Map()
+    for (const [game, users] of Object.entries(accounts)) {
+      for (const [id, { ltuid, ck, device_id: device }] of Object.entries(users)) {
+        if (!rows.has(ltuid)) rows.set(ltuid, { ltuid, ck, device, uids: {} })
+        ;(rows.get(ltuid).uids[game] ??= []).push(id)
+      }
+    }
+    return [...rows.values()].map(row => ({ ...row, uids: JSON.stringify(row.uids) }))
+  }
+  globalThis.dbUsers = () => [{ id: 'test', ltuids: dbRows().map(r => r.ltuid).join(',') }]
+  globalThis.roleReply = url => {
+    const game = Object.keys(biz).find(k => biz[k] === url.searchParams.get('game_biz'))
+    const list = Object.keys(accounts[game]).map(game_uid => ({ game_uid, game_biz: biz[game], region: game === 'gs' ? 'cn_gf01' : 'prod_gf_cn' }))
+    return { retcode: 0, data: { list } }
+  }
+  globalThis.fakeFetch = async (input, opts) => {
+    const url = new URL(input)
+    calls.push({ url, ...opts })
+    const write = url.pathname.includes('webExchangeCdkey')
+    if (write) requests.push(url)
+    const reply = write ? responses[Math.min(requests.length - 1, responses.length - 1)] : await roleReply(url)
+    if (reply instanceof Error) throw reply
+    const headers = new Headers()
+    if (reply.retryAfter) headers.set('Retry-After', reply.retryAfter)
+    if (reply.challenge) headers.set('x-rpc-aigis', reply.challenge)
+    return { ok: !reply.httpStatus, headers, status: reply.httpStatus || 200, json: () => structuredClone(reply) }
+  }
+  globalThis.redis = {
+    get: key => data.get(key), del: key => data.delete(key),
+    set (key, val, opt) {
+      if (opt?.NX && data.has(key)) return null
+      data.set(key, val)
+      return 'OK'
+    },
+    hGet: (_, k) => queue.get(k)?.raw,
+    hDel: (_, k) => queue.delete(k), zRem: (_, k) => queue.delete(k),
+    hmGet: (_, keys) => keys.map(k => queue.get(k)?.raw),
+    zRangeByScore: (_, lo, hi) => [...queue.keys()].filter(k => hi === '+inf' || queue.get(k).due <= hi),
+    multi () {
+      return {
+        hSet (_, k, raw) { queue.set(k, { raw }); return this },
+        zAdd (_, { score, value }) { queue.get(value).due = score; return this },
+        expire () { return this }, hDel (_, k) { queue.delete(k); return this },
+        zRem () { return this }, exec () {}
+      }
+    },
+    eval: (script, { keys, arguments: args }) => {
+      if (data.get(keys[0]) !== args[0]) return 0
+      return script.includes('EXPIRE') ? 1 : Number(data.delete(keys[0]))
+    }
+  }
+  globalThis.settings = { autoExchangeEnable: true, autoExchangeMaxAttempts: max, autoExchangeDeviceAutoReplace: false }
+  const app = new autoExchange()
+  app.ensureAccountsInitialized = async () => true
+  const uid = '100000001'
+  async function add (id = uid, code = 'TEST', game = 'sr', ltuid = id) {
+    const info = accounts[game][id] ??= { ltuid, ck: login(ltuid), qq: 'test', device_id: 'saved' }
+    return app.ensureTask(game, id, info, code)
+  }
+  async function poll (rounds = 1, minutes = 20) {
+    for (let i = 0; i < rounds; ++i) {
+      await app.runWorkflow([], {})
+      now += minutes * 60000
+    }
+  }
+  return { app, uid, add, requests, data, calls, logs, queue, poll, advance: minutes => { now += minutes * 60000 } }
+}
+
+test('星铁自动兑换实际提交到国服接口，参数与账号一致，B 服和外服不提交', async t => {
+  const { app, add, poll, uid, requests, queue } = fixture(t, [{ retcode: 0 }])
+  await add(); await add('500000002'); await add('800000003')
+  await poll(2)
+  assert.equal(requests.length, 1)
+  const [url] = requests
+  assert.equal(url.origin + url.pathname, 'https://hkrpg-api.mihoyo.com/common/apicdkey/api/webExchangeCdkey')
+  assert.deepEqual(Object.fromEntries(url.searchParams), { game_biz: 'hkrpg_cn', region: 'prod_gf_cn', lang: 'zh-cn', uid, cdkey: 'TEST' })
+  assert.equal(await app.isDone('sr', uid, 'TEST'), true)
+  assert.equal(queue.size, 0)
+})
+
+const failure = { retcode: -888, message: '系统繁忙' }
+const badDevice = { retcode: -888, message: '设备 ID 无效' }
+for (const [label, response, count] of [['服务繁忙', failure, 3], ['网络异常', new Error('offline'), 1], ['设备无效', badDevice, 1], ['先失败再设备无效', badDevice, 2]]) {
+  test(`${label}：模拟 8 轮，只提交 ${count} 次、汇总一次，失败码不再自动入队`, async t => {
+    const { app, add, poll, requests, queue } = fixture(t, label.startsWith('先') ? [failure, response] : [response])
+    await add(); await poll(8)
+    assert.equal(requests.length, count, `提交 ${requests.length} 次，通知 ${notices.length} 次`)
+    assert.equal(queue.size, 0)
+    assert.deepEqual((await app.getFailedRecords()).map(r => r.attempts), [count])
+    assert.equal(notices.length, 1)
+    assert.match(notices[0][0], /已停止重试/)
+    assert.equal(await add(), false)
+  })
+}
+
+test('账号信息连续更新不清零，不唤醒已耗尽的任务；仅手动重新入队', async t => {
+  const { app, uid, add, poll, requests } = fixture(t, [failure])
+  await add()
+  for (let i = 0; i < 8; ++i) {
+    accounts.sr[uid].ck = login(uid, i)
+    await poll()
+  }
+  assert.equal(requests.length, 3)
+  app.e = { isMaster: true, reply () {} }
+  await app.retryFailed(); await poll(4)
+  assert.equal(requests.length, 6)
+  assert.equal(notices.length, 2)
+})
+
+test('中途成功只通知成功；多个 UID、游戏与兑换码分别计数', async t => {
+  const { uid, add, poll, requests, app } = fixture(t, [failure, { retcode: 0 }])
+  await add(); await poll(3)
+  assert.equal(notices.length, 1)
+  assert.match(notices[0][0], /成功 1 项/)
+  assert.equal(await add(uid, 'test'), false)
+  await add(uid, 'TEST', 'gs'); await add('100000002'); await add(uid, 'OTHER')
+  await poll(3)
+  assert.equal(requests.length, 5)
+  assert.equal((await app.getFailedRecords()).length, 0)
+})
+
+test('安全验证只暂停，不进入通用处理或嵌套重发', async t => {
+  const { app, add, poll, requests } = fixture(t, [{ retcode: 1034 }])
+  await add(); await poll(6)
+  assert.equal(requests.length, 1)
+  assert.equal((await app.getFailedRecords())[0].attempts, 1)
+  assert.match(notices[0][0], /安全验证/)
+})
+
+test('429 的冷却时间不缩短，最后一次限流也停止', async t => {
+  const { add, poll, requests, queue } = fixture(t, [{ httpStatus: 429, retryAfter: '1800' }], 2)
+  await add(); await poll(3, 10)
+  assert.equal(requests.length, 1)
+  await poll(4)
+  assert.equal(requests.length, 2)
+  assert.equal(queue.size, 0)
+})
+
+test('登录状态刷新引起的内部重发不能突破单次上限', async t => {
+  const { app, add, poll, requests } = fixture(t, [{ retcode: -100, message: '请先登录' }], 1)
+  MysApi.refreshCk.mock.mockImplementation(() => ({ ok: true, ck: 'mock-changed' }))
+  await add(); await poll(6)
+  assert.equal(requests.length, 1)
+  assert.equal(notices.length, 1)
+  assert.equal((await app.getFailedRecords())[0].attempts, 1)
+})
+
+test('设备绑定冲突：零提交，群聊与主人各一条，失败明细不进群', async t => {
+  const { app, add, poll, requests, queue, data } = fixture(t, [failure], '3')
+  for (const id of ['100000001', '100000002']) {
+    data.set(`genshin:device_fp:${id}:id`, 'bound')
+    data.set(`genshin:device_fp:${id}:fp`, 'paired')
+    data.set(`genshin:device_fp:${id}:fp_device`, 'different')
+  }
+  app.config.autoExchangePushGroup = ['123', 123, ' 123 ']
+  await add(); await add('100000002'); await poll(8)
+  assert.equal(requests.length, 0)
+  assert.equal(queue.size, 0)
+  assert.equal(notices.length, 2)
+  assert.deepEqual(notices[0][1].groups, ['123'])
+  assert.match(notices[0][0], /失败 2 项/)
+  assert.doesNotMatch(notices[0][0], /UID|设备|10000000|TEST/)
+  assert.deepEqual(notices[1][1].masterQQ, [12345])
+  assert.match(notices[1][0], /10\*\*\*\*001.*重新绑定/)
+  assert.deepEqual((await app.getFailedRecords()).map(r => r.attempts), [0, 0])
+})
+
+test('旧版自动换设备开关不再改写任何绑定，也不再额外请求指纹', async t => {
+  const { app, add, poll, requests, calls, uid, data } = fixture(t, [badDevice])
+  app.config.autoExchangeDeviceAutoReplace = app.config.autoExchangeDeviceAutoGenerate = true
+  await add(); await poll(8)
+  assert.equal(requests.length, 1)
+  assert.equal(calls.length, 2)
+  assert.equal(accounts.sr[uid].device_id, 'saved')
+  assert.ok(![...data.keys()].some(k => /device/i.test(k)))
+  assert.equal(notices.length, 1)
+})
+
+test('确认成功后即使账本暂时写入失败也不再兑换', async t => {
+  const { app, add, poll, requests, queue } = fixture(t, [{ retcode: 0 }], 1)
+  const mark = t.mock.method(app, 'markDone', async () => false)
+  await add(); await poll(3)
+  mark.mock.restore()
+  await poll(2)
+  assert.equal(requests.length, 1)
+  assert.equal(notices.length, 1)
+  assert.equal(queue.size, 0)
+  assert.equal((await app.getFailedRecords()).length, 0)
+})
+
+test('失败列表写入失败只补写，不再次请求和通知', async t => {
+  const { app, add, poll, requests, queue } = fixture(t, [failure], 1)
+  const save = t.mock.method(app, 'addFailedRecord', async () => false)
+  await add(); await poll(3)
+  save.mock.restore()
+  await poll(2)
+  assert.equal(requests.length, 1)
+  assert.equal(notices.length, 1)
+  assert.equal(queue.size, 0)
+  assert.equal((await app.getFailedRecords()).length, 1)
+})
+
+test('持久化次数失败时不发出请求；并发扫描只允许一个执行者', async t => {
+  const { app, add, poll, requests } = fixture(t, [failure], 2)
+  await add()
+  const save = t.mock.method(app, 'saveTask', async () => { throw new Error('离线') })
+  await assert.rejects(poll(), /离线/)
+  assert.equal(requests.length, 0)
+  save.mock.restore()
+  await Promise.all([poll(), poll(), poll()])
+  assert.equal(requests.length, 1)
+  await poll(4)
+  assert.equal(requests.length, 2)
+  assert.equal(notices.length, 1)
+})
+
+test('定时入口跨实例沿用剩余次数，到期前不提交；旧任务不重新从零计数', async t => {
+  const { app, uid, add, requests, advance } = fixture(t, [failure])
+  await add()
+  const saved = await app.getTask('sr', uid, 'TEST')
+  saved.attempts = 1
+  saved.status = 'retry_wait'
+  saved.nextAt = Date.now() + 5 * 60_000
+  await app.saveTask(saved, saved.nextAt)
+  for (let i = 0; i < 8; i++) {
+    const worker = new autoExchange()
+    worker.currentSlotKey = () => null
+    await worker.autoRedeemTask()
+    assert.equal(requests.length, [0, 1, 1, 2, 2, 2, 2, 2][i])
+    advance(5)
+  }
+  assert.equal(notices.length, 1)
+  assert.equal((await app.getFailedRecords())[0].attempts, 3)
+})
+
+test('同一通行证四游戏串行；Web 不带虚构设备；星布沿用原 POST 与成对绑定', async t => {
+  const { calls, requests, add, uid, poll, data } = fixture(t, [{ retcode: 0 }])
+  for (const game of Object.keys(biz)) {
+    await add(uid, '兑换_1', game)
+    accounts[game][uid].ck += 'stoken=never-forward; _MHYUUID=legacy; unused=test;'
+  }
+  data.set(`genshin:device_fp:${uid}:id`, 'bound')
+  data.set(`genshin:device_fp:${uid}:fp`, 'paired')
+  data.set(`genshin:device_fp:${uid}:fp_device`, 'bound')
+  await poll(2)
+  assert.equal(requests.length, 4)
+  assert.equal(calls.length, 8)
+  assert.deepEqual(waits, [6000, 6000, 6000])
+  for (const call of calls) {
+    assert.equal(call.redirect, 'error')
+    assert.doesNotMatch(call.headers.Cookie, /never-forward|legacy|unused/)
+    assert.match(call.headers.Cookie, /cookie_token_v2=/)
+    if (call.method === 'POST') {
+      assert.equal(call.url.href, 'https://hyg-sdk.mihoyo.com/common/apicdkey/api/webExchangeCdkeyRisk')
+      assert.equal(JSON.parse(call.body).game_biz, 'hyg_cn')
+      assert.equal(call.headers['x-rpc-device_id'], 'bound')
+      assert.equal(call.headers['x-rpc-device_fp'], 'paired')
+    } else {
+      assert.ok(!Object.keys(call.headers).some(k => /device|DS|user-agent/i.test(k)))
+      if (call.url.pathname.includes('webExchange')) assert.equal(call.url.searchParams.get('cdkey'), '兑换_1')
+    }
+  }
+  assert.ok(requests.some(url => url.hostname === 'public-operation-hk4e.mihoyo.com'))
+  assert.ok(requests.some(url => url.hostname === 'public-operation-nap.mihoyo.com'))
+  assert.equal(notices.length, 1)
+  assert.match(notices[0][0], /合计 4 项/)
+})
+
+test('登录资料必须完整，冲突身份与重复字段不发出；兼容同账号旧版登录', () => {
+  for (const ck of ['ltuid=77', 'cookie_token=abc', login('88'), login('77') + 'stuid=88', login('77') + 'ltmid_v2=other', login('77') + 'cookie_token_v2=second', login('77') + '\r\n']) {
+    assert.equal(exchangeCookie({ ltuid: 77, ck }), null)
+  }
+  assert.equal(exchangeCookie({ ltuid: 77, ck: 'account_id=77;cookie_token=sample=;stoken=hidden;' }), 'account_id=77; cookie_token=sample=')
+  assert.equal(regionType('sr', '500000001'), 'bili')
+  assert.equal(regionType('gs', '1800000001'), 'overseas')
+  assert.equal(regionType('zzz', '1500000001'), 'overseas')
+  assert.equal(regionType('pet', '700000001'), 'overseas')
+})
+
+for (const name of ['错 UID', '错区服', '错游戏', '角色重复', '登录用户改变', '预检期间换绑']) {
+  test(`阻止提交：${name}`, async t => {
+    const { app, add, poll, uid, requests } = fixture(t, [{ retcode: 0 }])
+    await add()
+    if (name === '登录用户改变') accounts.sr[uid].ltuid = '88'
+    globalThis.roleReply = () => {
+      const role = { game_uid: uid, region: 'prod_gf_cn', game_biz: 'hkrpg_cn' }
+      if (name === '错 UID') role.game_uid = '100000002'
+      if (name === '错区服') role.region = 'prod_qd_cn'
+      if (name === '错游戏') role.game_biz = 'nap_cn'
+      if (name === '预检期间换绑') accounts.sr[uid].ck = login(uid, 'new')
+      return { retcode: 0, data: { list: name === '角色重复' ? [role, role] : [role] } }
+    }
+    await poll(5)
+    assert.equal(requests.length, 0)
+    assert.equal((await app.getFailedRecords())[0].attempts, 0)
+    assert.equal(notices.length, 1)
+  })
+}
+
+test('只读预检断网可以延后，但到上限后不再查询，未提交不记兑换次数', async t => {
+  const { add, poll, calls, requests, app } = fixture(t, [{ retcode: 0 }])
+  globalThis.roleReply = () => new Error('offline')
+  await add(); await poll(8)
+  assert.equal(calls.length, 3)
+  assert.equal(requests.length, 0)
+  assert.equal(notices.length, 1)
+  assert.equal((await app.getFailedRecords())[0].attempts, 0)
+})
+
+test('HTTP 401 后只刷新一次，下一轮强制核实角色，第二次失效暂停', async t => {
+  const { app, add, poll, uid, requests, calls } = fixture(t, [{ httpStatus: 401 }, { retcode: -100 }])
+  app.config.autoExchangeVerifyRole = false
+  await add()
+  MysApi.refreshCk.mock.mockImplementation(() => {
+    const ck = accounts.sr[uid].ck = login(uid, 'new')
+    return { ok: true, ck, ltuid: uid }
+  })
+  await poll()
+  assert.equal(notices.length, 0)
+  assert.equal(requests.length, 1)
+  assert.equal((await app.getTask('sr', uid, 'TEST')).refreshTried, true)
+  await poll(5)
+  assert.equal(MysApi.refreshCk.mock.callCount(), 1)
+  assert.equal(requests.length, 2)
+  assert.match(calls[1].url.pathname, /getUserGameRolesByCookie/)
+  assert.match(calls[2].headers.Cookie, /fake_new/)
+  assert.equal((await app.getFailedRecords())[0].status, 'ck_expired')
+})
+
+test('角色查询未登录，续期后重新核对角色；即使上限为 1 也能首次提交', async t => {
+  const { add, poll, uid, requests, calls } = fixture(t, [{ retcode: 0 }], 1)
+  await add()
+  const ok = roleReply
+  globalThis.roleReply = () => ({ retcode: -100 })
+  MysApi.refreshCk.mock.mockImplementation(() => {
+    globalThis.roleReply = ok
+    return { ok: true, ck: (accounts.sr[uid].ck = login(uid, 'next')) }
+  })
+  await poll(3)
+  assert.equal(MysApi.refreshCk.mock.callCount(), 1)
+  assert.equal(calls.length, 3)
+  assert.equal(requests.length, 1)
+  assert.match(notices[0][0], /成功 1 项/)
+})
+
+test('登录续期返回其他账号时不提交第二次', async t => {
+  const { app, add, poll, requests } = fixture(t, [{ retcode: -100 }])
+  MysApi.refreshCk.mock.mockImplementation(() => ({ ok: true, ck: login('88') }))
+  await add(); await poll(5)
+  assert.equal(requests.length, 1)
+  assert.equal((await app.getFailedRecords())[0].status, 'account_mismatch')
+})
+
+test('关闭续期不触发刷新；关闭全部失败推送仍保存失败原因', async t => {
+  const { app, add, poll, requests } = fixture(t, [{ retcode: -100 }])
+  app.config.autoExchangeRefreshCk = app.config.autoExchangeNotifyFailure = false
+  await add(); await poll(4)
+  assert.equal(requests.length, 1)
+  assert.equal(MysApi.refreshCk.mock.callCount(), 0)
+  assert.equal(notices.length, 0)
+  assert.equal((await app.getFailedRecords())[0].status, 'ck_expired')
+})
+
+test('-2016 冷却不记成无效码；跨游戏阻止其他码，期限后再处理', async t => {
+  const { app, add, poll, requests, uid } = fixture(t, [{ retcode: -2016, message: '兑换冷却中，请30分钟后再试' }, { retcode: 0 }])
+  await add(); await add(uid, 'NEXT', 'gs'); await poll(3, 10)
+  assert.equal(requests.length, 1)
+  assert.equal(await app.isDone('sr', uid, 'TEST'), false)
+  assert.equal(notices.length, 0)
+  await poll(2)
+  assert.equal(requests.length, 3)
+  assert.equal(await app.isDone('sr', uid, 'TEST'), true)
+  assert.equal(notices.length, 1)
+})
+
+test('中断占位跨重启不再提交，主人手动核对后可重开；旧修复版也识别', async t => {
+  const { app, add, poll, requests, uid } = fixture(t, [{ retcode: 0 }])
+  for (const code of ['NEW', 'OLD']) {
+    await add(uid, code)
+    const task = await app.getTask('sr', uid, code)
+    task.attempts = 1
+    if (code === 'NEW') task.submitting = true
+    else task.lastMessage = '上次兑换未确认结果'
+    await app.saveTask(task)
+  }
+  await poll(5)
+  assert.equal(requests.length, 0)
+  assert.deepEqual((await app.getFailedRecords()).map(row => row.status), ['unknown', 'unknown'])
+  app.e = { isMaster: true, reply () {} }
+  await app.retryFailed(); await app.resetRetry(); await poll()
+  assert.equal(requests.length, 0)
+  app.e.msg = '#重试自动兑换失败 已核对'
+  app.e.isGroup = true
+  await app.retryFailed(); await poll()
+  assert.equal(requests.length, 0)
+  app.e.isGroup = false
+  await app.retryFailed(); await poll(3)
+  assert.equal(requests.length, 2)
+})
+
+test('安全验证优先于成功码，同账号剩余任务均暂停，新一轮也不重投', async t => {
+  const { app, add, poll, requests, uid } = fixture(t, [{ retcode: 0, challenge: 'challenge' }])
+  await add(); await add(uid, 'OTHER', 'gs'); await poll(2)
+  await add(uid, 'NEXT', 'zzz'); await poll(2)
+  assert.equal(requests.length, 1)
+  assert.deepEqual((await app.getFailedRecords()).map(r => r.status), ['verification', 'verification', 'verification'])
+  assert.equal(MysApi.refreshCk.mock.callCount(), 0)
+})
+
+test('诊断和推送不包含原文、兑换码、完整 UID 或 CK；群内不可查询明细', async t => {
+  const { app, add, poll, logs, uid } = fixture(t, [{ retcode: -123, message: 'private-marker' }])
+  app.config.autoExchangeDebug = true
+  await add(uid, 'SECRET_CODE'); await poll(4)
+  assert.match(logs.join(' '), /retcode:-123/)
+  assert.doesNotMatch(JSON.stringify([logs, notices]), /100000001|SECRET_CODE|private-marker|fake_first/)
+  assert.doesNotMatch(JSON.stringify(await app.getFailedRecords()), /private-marker|fake_first/)
+  app.e = { isMaster: true, isGroup: true, reply: msg => msg }
+  assert.match(await app.showFailedList(), /私聊/)
+  app.e.isGroup = false
+  assert.match(await app.showFailedList(), /SECRET_CODE/)
+})
+
+for (const [payload, status] of [
+  [{ retcode: '0' }, 'success'], [{ retcode: 0, data: { msg: '兑换码已被使用' } }, 'used'],
+  [{ retcode: -2017 }, 'used'], [{ retcode: -2018, message: '兑换码已经过期' }, 'expired'],
+  [{ retcode: -2018, message: '兑换码已经被使用' }, 'used'], [{ retcode: -2016, message: '兑换码无效' }, 'invalid'],
+  [{ retcode: -2016, message: '兑换冷却中，请5秒后再试' }, 'rate_limited'], [{ retcode: -2011 }, 'not_eligible'],
+  [{ retcode: -1073 }, 'no_role'], [{ retcode: null }, 'unknown'], [{ retcode: '-100' }, 'ck_expired'],
+  [{ retcode: 0, message: '兑换失败' }, 'unknown'], [{ retcode: -2, message: '兑换码尚未生效' }, 'not_started']
+]) {
+  test(`自动兑换分类：${JSON.stringify(payload)} → ${status}`, () => {
+    assert.equal(exchangeResult('submit', { http: 200, payload }).status, status)
+  })
+}
+
+for (const [httpStatus, expected] of [[403, 'forbidden'], [500, 'unknown'], [302, 'unknown']]) {
+  test(`提交返回 HTTP ${httpStatus}，不刷新、不重投`, async t => {
+    const { app, add, poll, requests } = fixture(t, [{ httpStatus }])
+    await add(); await poll(5)
+    assert.equal(requests.length, 1)
+    assert.equal((await app.getFailedRecords())[0].status, expected)
+    assert.equal(MysApi.refreshCk.mock.callCount(), 0)
+  })
+}

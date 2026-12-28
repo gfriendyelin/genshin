@@ -37,13 +37,29 @@ export async function readExchangeAccounts (games) {
           const uid = String(value)
           if (!/^\d+$/.test(uid)) throw new Error('角色 UID 格式异常')
           if (excluded[game]?.some(id => String(id) === uid)) continue
+          if (cks[game][uid] && String(cks[game][uid].ltuid) !== String(row.ltuid)) {
+            cks[game][uid].conflict = true
+            continue
+          }
           cks[game][uid] = {
             qq, uid, ltuid: row.ltuid, device_id: row.device,
-            ck: Cfg.setCk(row.ck, row.device)
+            ck: row.ck
           }
         }
       }
     }
   }
   return cks
+}
+
+// 扫描可能持续数分钟。提交前再次核对原绑定，防止中途解绑、换号或更换登录资料。
+export async function bindingCurrent ({ game, uid }, info) {
+  if (info.conflict || Cfg.getConfig('banuid')[game]?.some(id => String(id) === String(uid))) return false
+  const [user, row] = await Promise.all([
+    UserDB.findByPk(info.qq, { attributes: ['ltuids'], raw: true }),
+    MysUserDB.findByPk(info.ltuid, { attributes: ['ck', 'uids', 'device'], raw: true })
+  ])
+  if (!row || row.ck !== info.ck || row.device !== info.device_id || !String(user?.ltuids || '').split(',').some(id => id.trim() === String(info.ltuid))) return false
+  const roles = typeof row.uids === 'string' ? JSON.parse(row.uids) : row.uids
+  return Array.isArray(roles?.[game]) && roles[game].some(id => String(id) === String(uid))
 }
