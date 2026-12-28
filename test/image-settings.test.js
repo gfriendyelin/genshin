@@ -12,7 +12,7 @@ const images = cfg => Object.fromEntries(Object.keys(imageDefaults).map(key => [
 
 test('原神菜单：锅巴图片参数与实际默认值、选项类型及范围一致', () => {
   assert.deepEqual(imageDefaults, {
-    imageMode: 'smart', imageWidth: 1560, imageCompress: true, imageMemory: true, imageDisk: true,
+    imageMode: 'lossless', imageWidth: 1560, imageMemory: true, imageDisk: true,
     imagePreload: true, imageMerge: true, imageMemoryMB: 32, imageDiskMB: 100, imageAutoClean: true
   })
   assert.deepEqual(images(restoreMenu()), imageDefaults)
@@ -23,10 +23,21 @@ test('原神菜单：锅巴图片参数与实际默认值、选项类型及范�
     assert.equal(field(key).defaultValue, value)
     if (typeof value === 'boolean') assert.equal(field(key).component, 'Switch')
   }
-  assert.deepEqual(field('imageMode').componentProps.options.map(o => o.value), ['smart', 'lossless', 'fast'])
+  assert.deepEqual(field('imageMode').componentProps.options.map(o => o.value), ['lossless', 'fast'])
+  assert.equal(field('imageCompress'), undefined)
   assert.deepEqual(field('imageWidth').componentProps.options.map(o => o.value), [1040, 1300, 1560])
   assert.deepEqual(field('imageMemoryMB').componentProps, { min: 1, max: 256, precision: 0 })
   assert.deepEqual(field('imageDiskMB').componentProps, { min: 1, max: 2048, precision: 0 })
+})
+
+test('原神菜单：旧版智能高清和关闭压缩均保留原图，明确选择 JPEG 的配置不变', () => {
+  for (const patch of [{ imageMode: 'smart', imageCompress: true }, { imageMode: 'fast', imageCompress: false }]) {
+    const cfg = restoreMenu(patch)
+    assert.equal(cfg.imageMode, 'lossless')
+    assert.deepEqual(menuDiff(cfg), {})
+  }
+  assert.equal(restoreMenu({ imageMode: 'fast' }).imageMode, 'fast')
+  assert.throws(() => restoreMenu({ imageCompress: 'false' }), MenuError)
 })
 
 test('原神菜单：旧版 YAML 只读补默认值，差异保存、热更新、恢复与撤销', t => {
@@ -43,7 +54,7 @@ test('原神菜单：旧版 YAML 只读补默认值，差异保存、热更新�
   assert.equal(readFileSync(file, 'utf8'), old)
 
   const changes = {
-    imageMode: 'fast', imageWidth: 1300, imageCompress: false, imageMemory: false, imageDisk: false,
+    imageMode: 'fast', imageWidth: 1300, imageMemory: false, imageDisk: false,
     imagePreload: false, imageMerge: false, imageMemoryMB: 256, imageDiskMB: 2048, imageAutoClean: false
   }
   store.save({ ...changes, imageWidth: '1300', imageMemoryMB: '256', revision: '6' })

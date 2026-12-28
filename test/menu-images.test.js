@@ -59,6 +59,7 @@ test('同页面复用；权限、状态、文案、样式、主题、输出模�
     await images.flush()
   }
   await request(); await request({ saveId: 'another' })
+  await request({ buttons: [{ title: '导航' }], buttonColumns: 2 })
   assert.equal(calls, 1)
   for (const page of [{ role: 2 }, { status: ['已开启'] }, { title: '改名' }, { theme: 'sigewinne' }]) await request(page)
   await request({}, { imageWidth: 1300 }); await request({}, { imageMode: 'fast' })
@@ -69,13 +70,9 @@ test('同页面复用；权限、状态、文案、样式、主题、输出模�
   assert.equal(calls, 9)
 })
 
-test('压缩缺失或异常时保留原图；极速由宿主直出；双缓存关闭时仍可关闭合并', async t => {
+test('仅手动选择 JPEG 才有损；双缓存关闭时仍可关闭合并', async t => {
   const { create, dir } = await fixture(t)
   const off = { imageDisk: false, imageMemory: false, imageMerge: false }
-  for (const loadSharp of [async () => { throw Error('absent') }, async () => () => { throw Error('broken') }]) {
-    const images = create({ loadSharp })
-    assert.deepEqual(await images.get(view, off, () => 'base64://' + png.toString('base64')), png)
-  }
   let n = 0
   const app = create()
   const job = () => app.get(view, { ...off, imageMode: 'fast' }, (_, __, data) => {
@@ -88,39 +85,51 @@ test('压缩缺失或异常时保留原图；极速由宿主直出；双缓存�
   await assert.rejects(readdir(dir), { code: 'ENOENT' })
 })
 
-test('搜索不写磁盘；失败和外部路径不缓存；首次量化只保留较小结果', async t => {
+test('搜索只缓存原始字节到内存；失败和外部路径不缓存', async t => {
   const { dir, create } = await fixture(t)
-  const app = create({ loadSharp: async () => () => ({
-    resize () { return this }, png (opts) { assert.equal(opts.colours, 256); return this }, toBuffer () { return png }
-  }) })
+  const app = create()
   const page = { ...view, id: 'search' }
   await assert.rejects(app.get(page, {}, () => { throw Error('offline') }), /offline/)
   const link = { type: 'image', file: 'file:///not-a-cache-target.png' }
   assert.equal(await app.get(page, {}, () => link), link)
   assert.equal(await app.get(page, {}, () => false), false)
-  const large = Buffer.concat([png.subarray(0, 20), Buffer.alloc(100), png.subarray(20)])
-  assert.deepEqual(await app.get(page, {}, () => ({ type: 'image', data: { file: large } })), png)
+  assert.equal(await app.get(page, {}, () => ({ type: 'image', data: { file: png } })), png)
   await app.flush()
   assert.deepEqual(await app.get(page, {}), png)
   await assert.rejects(readdir(dir), { code: 'ENOENT' })
 })
 
-test('智能高清首次请求等待压缩后再返回，缓存版本更新后不复用旧图', async t => {
-  const { dir, create } = await fixture(t)
-  const compressed = Buffer.from('compressed-image')
+test('默认和旧版智能高清直接复用同一份 1560 px 原图，包括预生成与重启', async t => {
+  const { create } = await fixture(t)
+  const app = create()
   let calls = 0
-  const app = create({ loadSharp: async () => () => ({
-    resize () { return this },
-    png () { return this },
-    toBuffer () { return compressed }
-  }) })
-  const result = await app.get(view, { imageDisk: false }, () => { calls++; return png })
-  assert.deepEqual(result, compressed)
+  const render = (name, tpl, data, opts) => {
+    calls++
+    assert.equal(data.imgType, 'png')
+    assert.equal(data.imageWidth, 1560)
+    assert.equal(data.quality, undefined)
+    assert.equal(data.pageGotoParams.waitUntil, 'load')
+    assert.equal(opts.retType, 'base64')
+    return { type: 'image', file: png }
+  }
+  const legacy = { imageMode: 'smart', imageCompress: true }
+  const [warm, user] = await Promise.all([app.get(view, legacy, render, true), app.get(view, {}, render)])
+  assert.equal(warm, png)
+  assert.equal(user, png)
+  assert.deepEqual(await create().get(view, {}, render), png)
   assert.equal(calls, 1)
-  assert.deepEqual(await app.get(view, { imageDisk: false }, () => { calls++; return png }), compressed)
-  assert.equal(calls, 1)
+})
+
+test('渲染器忽略 PNG 参数时不把 JPEG 存进无损缓存', async t => {
+  const { create } = await fixture(t)
+  const app = create()
+  const jpeg = Buffer.concat([Buffer.from([255, 216]), Buffer.alloc(40), Buffer.from([255, 217])])
+  assert.equal(await app.get(view, {}, () => jpeg), jpeg)
   await app.flush()
-  await assert.rejects(readdir(dir), { code: 'ENOENT' })
+  assert.equal(await app.get(view, {}), undefined)
+  assert.equal(await create().get(view, {}), undefined)
+  assert.deepEqual(await app.get(view, {}, () => 'base64://' + png.toString('base64')), png)
+  await app.flush()
 })
 
 test('LRU 和磁盘执行独立容量上限；只清理本模块的过期缓存', async t => {

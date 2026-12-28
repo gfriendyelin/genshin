@@ -23,7 +23,7 @@ export class GenshinMenu extends plugin {
     images.preload(() => menuStore.active().cfg, cfg => {
       const menu = menuStore.active()
       const config = getGenshinConfig()
-      return ['', '希格雯', '可莉', '1', '2', '3', '6'].map(key =>
+      return ['', '1', '2', '3', '6', '希格雯', '可莉'].map(key =>
         buildMenu({ msg: cfg.primary + key }, config, menu))
     })
   }

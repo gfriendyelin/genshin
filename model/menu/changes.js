@@ -26,6 +26,8 @@ export function menuDiff (cfg) {
 export function expand (patch) {
   check(patch && typeof patch === 'object' && !Array.isArray(patch), '菜单配置格式不正确')
   const data = {}
+  // 旧版差异配置可同时保存 fast 和关闭压缩；留给 imageSettings 按原语义迁移。
+  if (Object.hasOwn(patch, 'imageCompress')) data.imageCompress = patch.imageCompress
   for (const [key, base] of Object.entries(defaults)) {
     if (!Object.hasOwn(patch, key)) continue
     if (!Array.isArray(base) || key === 'quick' || key === 'related') { data[key] = patch[key]; continue }

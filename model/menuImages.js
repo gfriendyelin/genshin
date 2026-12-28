@@ -40,16 +40,8 @@ function stamp (url) {
   } catch { return '-' }
 }
 
-async function palette (sharp, input, width) {
-  const output = await sharp(input, { limitInputPixels: 40_000_000 })
-    .resize({ width, withoutEnlargement: true })
-    .png({ palette: true, colours: 256, dither: 0, effort: 1, compressionLevel: 6 }).toBuffer()
-  return output.length < input.length ? output : input
-}
-
 export function createMenuImages (name, template, {
   dir = fileURLToPath(new URL(`../../../data/menu-images/${name}/`, import.meta.url)),
-  loadSharp = () => import('sharp').then(mod => mod.default),
   resources = new URL('../resources/', import.meta.url)
 } = {}) {
   const warnings = new Set()
@@ -64,29 +56,20 @@ export function createMenuImages (name, template, {
   const files = [template + '.html', `${folder}/menu.css`, `${folder}/navigation.css`,
     ...(name === 'menu-plugin' ? [`${folder}/index.css`] : []), 'font/MiSans-Medium.ttf', 'font/HYWenHei-85W.ttf']
     .map(path => new URL(path, resources))
-  let codec, started = false, busy = 0, queued = 0, background = Promise.resolve()
+  let started = false, busy = 0
 
-  // saveId 不是页面内容（如原神首页不显示群订阅状态）。权限筛选已在构建 page 时完成。
+  // 文件名和消息按钮不参与截图；仍按权限、文案、功能状态和主题隔离。
   function fingerprint (page, mode, width) {
     const art = page.theme === 'klee' ? 'klee' : 'sigewinne'
     const resourcesVersion = [...files, new URL(`${folder}/${art}.webp`, resources)].map(stamp)
-    const view = { ...page, saveId: undefined }
-    return createHash('sha256').update(JSON.stringify(['menu-v2', name, mode, width, resourcesVersion, view])).digest('hex')
+    const view = { ...page, saveId: undefined, buttons: undefined, buttonColumns: undefined }
+    return createHash('sha256').update(JSON.stringify(['menu-v3', name, mode, width, resourcesVersion, view])).digest('hex')
   }
 
   async function get (page, settings, render, warming = false) {
     const cfg = imageSettings(settings)
     cache.configure(cfg)
-    let mode = cfg.imageCompress ? cfg.imageMode : 'lossless'
-    if (mode === 'smart') {
-      codec ??= Promise.resolve().then(loadSharp).catch(err => { warn('未加载 sharp，使用原图 PNG 缓存', err); return null })
-      if (!(await codec)) {
-        // sharp 是可选依赖。没有它时仍让渲染器尝试输出 JPEG，不能静默退回到每次都发送原图。
-        mode = 'fast'
-        warn('未加载 sharp，智能高清改用渲染器 JPEG 回退')
-      }
-    }
-    const key = fingerprint(page, mode, cfg.imageWidth)
+    const key = fingerprint(page, cfg.imageMode, cfg.imageWidth)
     // 用户搜索结果不写本插件的磁盘缓存。
     const disk = cfg.imageDisk && page.id !== 'search'
     const flight = `${key}:${cfg.imageMemory}:${disk}`
@@ -95,29 +78,23 @@ export function createMenuImages (name, template, {
     async function run () {
       const hit = await cache.get(key, disk)
       if (hit || !render) return hit
-      const data = { ...page, saveId: 'menu-' + key.slice(0, 32), imageWidth: cfg.imageWidth }
-      if (mode === 'fast') Object.assign(data, { imgType: 'jpeg', quality: 90 })
-      const raw = await render(name, template, data, { retType: 'base64', scale: 1 })
-      const input = extract(raw)
-    if (!input) {
-      warn('渲染器返回的不是可处理的单张 PNG/JPEG，按原结果发送')
-      return raw
-    }
-      const convert = async () => {
-        if (mode !== 'smart' || input[0] !== 0x89) return { data: input, cacheable: true }
-        try { return { data: await palette(await codec, input, cfg.imageWidth), cacheable: true } } catch (err) {
-          warn('图片压缩失败，使用原图', err)
-          // 不把压缩失败的原图写进 smart 缓存，否则修好依赖后仍会一直命中失败结果。
-          return { data: input, cacheable: false }
-        }
+      // 菜单只加载本地资源。支持逐次配置的宿主等 load 即可；不改写宿主强制的等待策略。
+      const data = {
+        ...page, saveId: 'menu-' + key.slice(0, 32), imageWidth: cfg.imageWidth,
+        imgType: 'png', pageGotoParams: { waitUntil: 'load' }
       }
-      const converted = await convert()
-      // 先完成压缩再发送。之前这里直接返回 input，导致用户第一次、并发中的请求必定收到原图。
-      if ((!cfg.imageMemory && !disk) || !converted.cacheable) return converted.data
-      const write = Promise.resolve(cache.put(key, converted.data, disk)).catch(err => warn('图片缓存写入失败', err))
-      background = Promise.all([background, write]).then(() => {})
-      finish = write
-      return converted.data
+      if (cfg.imageMode === 'fast') Object.assign(data, { imgType: 'jpeg', quality: 90 })
+      const raw = await render(name, template, data, { retType: 'base64' })
+      const input = extract(raw)
+      if (!input) {
+        if (raw) warn('渲染器未返回单张 PNG/JPEG，按原结果发送，不缓存')
+        return raw
+      }
+      // 原始字节直接发送；put 同步放入内存，磁盘写入由缓存队列异步完成。
+      if (cfg.imageMode === 'lossless' && input[0] !== 0x89) {
+        warn('渲染器未按请求输出 PNG，本次发送实际截图，不写入无损缓存')
+      } else if (cfg.imageMemory || disk) finish = cache.put(key, input, disk)
+      return input
     }
     let finish
     busy++
@@ -144,13 +121,17 @@ export function createMenuImages (name, template, {
         const runtime = new Runtime({})
         for (const page of buildPages(cfg)) {
           if (!page || page.error) continue
+          // 用户正在请求时让出浏览器，空闲后继续预热，不跳过首页。
+          while (busy && readConfig() === cfg) await delay(500, undefined, { ref: false })
           if (readConfig() !== cfg) break // 锅巴热更新后不再预热旧快照
-          if (!busy && !queued) await get(page, cfg, runtime.render.bind(runtime), true)
+          try { await get(page, cfg, runtime.render.bind(runtime), true) } catch (err) {
+            warn('当前页预生成失败，实际请求时再渲染', err)
+          }
           await delay(1200, undefined, { ref: false })
         }
       } catch (err) { warn('跳过预生成，实际请求时再渲染', err) }
-    }, name === 'genshin' ? 12000 : 24000)
+    }, name === 'genshin' ? 2000 : 5000)
     timer.unref?.()
   }
-  return { get, preload, async flush () { await background; await cache.flush() } }
+  return { get, preload, flush: cache.flush }
 }
