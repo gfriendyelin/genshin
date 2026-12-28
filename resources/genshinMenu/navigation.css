@@ -17,3 +17,7 @@ article.wide:nth-child(odd):last-child .tileTitle{padding-right:92px}
 .pager div{background:linear-gradient(115deg,#fff,var(--light));border-color:#ffffffc9}
 .pager b{color:var(--accent)}
 footer{text-align:center}
+/* 普通屏按 1560px 宽直接渲染，高分屏不重复放大。 */
+@media (max-resolution: 1.49dppx) {
+  #container { zoom: 1.5 }
+}

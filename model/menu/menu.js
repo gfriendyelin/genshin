@@ -129,6 +129,7 @@ export function buildMenu (event, config = {}, menu = original) {
   const sample = home && cfg.showExample ? (canView(cfg.example) ? link(byId.get(cfg.example)) : links[0]) : null
   const status = cfg.showStatus ? statusFor(id, config) : []
   return {
+    imgType: 'png',
     home, theme, ...link(page, '', command(id, current, trail)), links, groups, related, quick, parent, status, entry, prev, next, current, total,
     pageLabel: cfg.showNumber && total > 1 ? `第${current}/${total}页` : '', showHome: cfg.showHome,
     buttons: cfg.showButtons ? buttons : [], buttonColumns: cfg.buttonColumns,

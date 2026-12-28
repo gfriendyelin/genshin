@@ -25,6 +25,16 @@ test('内置分类与全部条目的编号、开关和字段可回读', () => {
   }
 })
 
+test('两套主题的帮助首页、详情、子页和翻页都请求无损 PNG', () => {
+  for (const theme of ['希格雯', '可莉']) {
+    for (const msg of [`#原神帮助${theme}`, `#原神菜单${theme}1`, `#原神菜单${theme}账号设备`, `#原神菜单${theme}1第2页`]) {
+      const page = show(msg)
+      assert.equal(page.imgType, 'png', msg)
+      assert.ok(!page.multiPage, msg) // 云崽分片截图会强制改用 JPEG
+    }
+  }
+})
+
 test('入口、别名、主题和导航按钮保留原逻辑', () => {
   assert.equal(show('#帮助'), null)
   assert.equal(show('#原神插件帮助签到').id, '2')
