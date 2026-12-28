@@ -1,4 +1,5 @@
 import { pages } from './pages.js'
+import { imageDefaults } from '../imageSettings.js'
 
 export const access = ['所有人', '群管理及主人', '仅主人']
 export const icons = ['user', 'calendar', 'flower', 'sword', 'star', 'gift', 'compass', 'gear']
@@ -24,7 +25,7 @@ export const byOrder = (a, b) => a.order - b.order || String(a.id).localeCompare
 const display = order => ({ order, hidden: false, scope: access[0] })
 const shortcut = (target, order) => ({ target, label: '', ...display(order) })
 export const defaults = {
-  ...options, categories: [], customItems: [], quick: [shortcut('5', 10), shortcut('12', 20)], related: []
+  ...options, ...imageDefaults, categories: [], customItems: [], quick: [shortcut('5', 10), shortcut('12', 20)], related: []
 }
 for (const [index, p] of pages.entries()) {
   defaults.categories.push({

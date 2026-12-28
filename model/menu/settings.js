@@ -1,13 +1,14 @@
 import {
   access, appearance, builtins, byOrder, check, choice, defaults, features, icons, list,
-  menuIndex, minimum, normalize, options, parts, presentation, text
+  MenuError, menuIndex, minimum, normalize, options, parts, presentation, text
 } from './definitions.js'
 import { expand, resetMenu } from './changes.js'
+import { imageSettings } from '../imageSettings.js'
 export { access, builtins, icons, menuIndex, MenuError, normalize, parts } from './definitions.js'
 export { menuDiff } from './changes.js'
 
 function preferences (data) {
-  const cfg = {}
+  const cfg = imageSettings(data, MenuError)
   for (const [key, value] of Object.entries(options)) {
     if (typeof value === 'boolean') cfg[key] = choice(data[key], [true, false], key)
     if (typeof value === 'number') {

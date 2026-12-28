@@ -3,6 +3,9 @@ import Cfg from '../model/Cfg.js'
 import { getGenshinConfig } from '../model/GenshinExtras.js'
 import { buildMenu, groupFlags, textMenu } from '../model/menu/menu.js'
 import { menuStore } from '../model/menu/store.js'
+import { createMenuImages, imageMessage, sentOK } from '../model/menuImages.js'
+
+const images = createMenuImages('genshin', 'genshinMenu/menu')
 
 export class GenshinMenu extends plugin {
   constructor () {
@@ -13,6 +16,15 @@ export class GenshinMenu extends plugin {
       priority: (Number(Cfg.getConfig('config').priority) || 0) - 1,
       // TRSS 缓存插件实例；getter 确保保存后连旧实例也使用新触发词。
       rule: [{ get reg () { return menuStore.active().reg }, fnc: 'showMenu' }]
+    })
+  }
+
+  init () {
+    images.preload(() => menuStore.active().cfg, cfg => {
+      const menu = menuStore.active()
+      const config = getGenshinConfig()
+      return ['', '希格雯', '可莉', '1', '2', '3', '6'].map(key =>
+        buildMenu({ msg: cfg.primary + key }, config, menu))
     })
   }
 
@@ -34,12 +46,12 @@ export class GenshinMenu extends plugin {
     if (page.error) return e.reply(page.error)
     let image
     try {
-      const render = this.renderImg?.bind(this) || e.runtime?.render?.bind(e.runtime)
-      if (render) image = await render('genshin', 'genshinMenu/menu', page, { retType: 'base64', scale: 1 })
+      const render = e.runtime?.render?.bind(e.runtime) || this.renderImg?.bind(this)
+      image = await images.get(page, menu.cfg, render)
     } catch (error) {
       globalThis.logger?.warn?.(`[原神菜单] 图片渲染失败：${error.message}`)
     }
-    const body = image || textMenu(page)
+    const body = () => image ? imageMessage(image) : textMenu(page)
     if (page.buttons.length && typeof segment !== 'undefined' && typeof segment.button === 'function') {
       try {
         const rows = []
@@ -48,16 +60,16 @@ export class GenshinMenu extends plugin {
         }
         const buttons = segment.button(...rows)
         if (buttons) {
-          const result = await e.reply([body, buttons])
-          if (result !== false && result != null) return result
+          const result = await e.reply([body(), buttons])
+          if (sentOK(result)) return result
         }
       } catch (error) {
         globalThis.logger?.warn?.(`[原神菜单] 导航按钮不可用：${error.name}`)
       }
     }
     try {
-      const sent = await e.reply(body)
-      if (!image || (sent !== false && sent != null)) return sent
+      const sent = await e.reply(body())
+      if (!image || sentOK(sent)) return sent
     } catch (error) {
       if (!image) throw error
     }

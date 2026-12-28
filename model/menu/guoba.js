@@ -1,4 +1,5 @@
 import { access, builtins, defaults, features, icons, prefixes } from './definitions.js'
+import { imageSchemas } from '../imageSettings.js'
 
 const section = label => ({ component: 'Divider', label })
 const select = (field, label, items, bottomHelpMessage, defaultValue) => ({
@@ -84,10 +85,11 @@ export function menuSchemas () {
     section('07 指令内容管理'),
     editor('customItems', '自定义分类指令', rowFields(true), '先保存分类，再填目标页名称或编号。只编辑说明，不注册业务命令。'),
     ...pages.map(p => editor('items' + p.id, name(p), rowFields(), '显示在页面留空为本页。移动后仍在本列表编辑，继承来源和目标限制。')),
-    section('08 导航与分页'),
+    section('08 导航与分页 · 图片性能'),
     toggle('menu.showButtons', '发送导航按钮', '仅支持按钮的适配器可用。'), number('menu.buttonColumns', '每行按钮', 1, 4, 3),
     toggle('menu.paginate', '自动分页'), number('menu.homeSize', '首页每页分类', 4, 12, 8), number('menu.pageSize', '详情每页条目', 4, 12, 8),
     toggle('menu.showNumber', '显示当前页码'),
+    ...imageSchemas('menu.'),
     section('09 功能状态'),
     select('menu.offMode', '未开启功能', [['mark', '灰色标记「未开启」'], ['hide', '隐藏对应说明'], ['show', '正常显示']]),
     toggle('menu.showStatus', '管理页状态', '显示自动签到状态、自动兑换状态与检测时间。'),

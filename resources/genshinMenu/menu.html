@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <link rel="stylesheet" href="{{_res_path}}genshinMenu/menu.css">
   <link rel="stylesheet" href="{{_res_path}}genshinMenu/navigation.css">
+  {{if imageWidth === 1040 || imageWidth === 1300}}
+  <style>@media (max-resolution: 1.49dppx) { #container { zoom: {{imageWidth / 1040}} } }</style>
+  {{/if}}
 </head>
 <body>
 <div id="container" class="{{theme}} {{if home}}home{{else}}detail{{/if}}">
