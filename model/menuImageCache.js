@@ -3,118 +3,162 @@ import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node
 import { join } from 'node:path'
 
 const MB = 1024 * 1024
-const WEEK = 7 * 86400_000
-const filePattern = /^[a-f0-9]{64}\.img$/
-const tempPattern = /^[a-f0-9]{64}\.img\.[a-f0-9-]{36}\.tmp$/
-const checksum = (key, bytes) => createHash('sha256').update(key).update(bytes).digest()
+const themes = ['klee', 'sigewinne']
+// 文件自带内容指纹和校验值。索引丢失或写入中断时从目录重建，不信任索引提供的路径。
+const pattern = /^(?:home|page|[0-9-]{1,48})-([a-f0-9]{64})-([a-f0-9]{32})\.(?:png|jpg)$/
+const checksum = (key, bytes) => createHash('sha256').update(key).update(bytes).digest('hex').slice(0, 32)
 
-// 内存只保存图片字节，不缓存事件、用户对象、按钮、发送结果或可变消息段。
+async function atomicWrite (file, data) {
+  const temp = `${file}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temp, data, { mode: 0o600, flag: 'wx' })
+    await rename(temp, file)
+  } catch (err) {
+    if (err.code !== 'EEXIST') await unlink(temp).catch(() => {})
+    throw err
+  }
+}
+
+// 只缓存图片字节，不缓存事件、账号、按钮或可变消息段。磁盘任务按顺序提交。
 export function imageCache (dir, warn) {
-  const memory = new Map()
-  let bytes = 0, limit = 0, diskLimit = 0, autoClean = true, nextSweep = 0
+  const memory = new Map(), files = new Map()
+  let bytes = 0, limit = 0, diskLimit = 0
   let queue = Promise.resolve()
-  const expired = time => autoClean && Date.now() - time >= WEEK
-
+  function schedule (fn) {
+    const task = queue.then(fn).catch(err => { warn('磁盘缓存不可用，继续发送菜单', err) })
+    queue = task.then(() => {}) // 磁盘独立模式下不持有上次读出的图片
+    return task
+  }
   function drop (key) {
     const item = memory.get(key)
     if (!item) return
-    bytes -= item.data.length
+    bytes -= item.length
     memory.delete(key)
   }
   function trim () {
     while (bytes > limit) drop(memory.keys().next().value)
   }
-  function keep (key, data, time = Date.now()) {
+  function keep (key, data) {
     drop(key)
     if (data.length > limit) return
     bytes += data.length
-    memory.set(key, { data, time })
+    memory.set(key, data)
     trim()
   }
 
-  // 只管理本插件目录内可识别的普通文件。容量上限独立于过期清理开关。
-  async function sweep () {
-    if (!diskLimit) return
-    const files = []
+  async function folder (theme, create = false) {
+    const path = join(dir, theme)
+    if (create) await mkdir(dir, { recursive: true, mode: 0o700 })
+    if (!(await lstat(dir)).isDirectory()) throw Error('缓存目录不是普通目录')
+    if (create) await mkdir(path, { recursive: true, mode: 0o700 })
+    if (!(await lstat(path)).isDirectory()) throw Error('主题目录不是普通目录')
+    return path
+  }
+  async function remove (item) {
+    const path = await folder(item.theme)
+    await unlink(join(path, item.name)).catch(err => { if (err.code !== 'ENOENT') throw err })
+  }
+  async function saveIndex () {
+    const entries = [...files].sort(([a], [b]) => a.localeCompare(b))
+    const index = join(dir, 'index.json')
+    const text = JSON.stringify(Object.fromEntries(entries), null, 2) + '\n'
+    const stat = await lstat(index).catch(() => null)
+    if (!stat && !entries.length) return
+    if (stat?.isFile() && stat.size === Buffer.byteLength(text) && await readFile(index, 'utf8') === text) return
+    await atomicWrite(index, text)
+  }
+  async function prune () {
     let total = 0
-    let entries
-    try { entries = await readdir(dir, { withFileTypes: true }) } catch (err) {
-      if (err.code === 'ENOENT') return
-      throw err
-    }
-    for (const entry of entries) {
-      const temp = tempPattern.test(entry.name)
-      if (!entry.isFile() || (!temp && !filePattern.test(entry.name))) continue
-      const file = join(dir, entry.name)
-      const stat = await lstat(file).catch(() => null)
-      if (!stat?.isFile()) continue
-      if (temp || expired(stat.mtimeMs)) {
-        if (!temp || Date.now() - stat.mtimeMs > 3600_000) await unlink(file).catch(() => {})
-        continue
-      }
-      total += stat.size
-      files.push({ file, size: stat.size, time: stat.mtimeMs })
-    }
-    for (const item of files.sort((a, b) => a.time - b.time)) {
+    for (const item of files.values()) total += item.size
+    if (total <= diskLimit) return
+    for (const [key, item] of [...files].sort((a, b) => a[1].time - b[1].time)) {
       if (!diskLimit || total <= diskLimit) break
-      await unlink(item.file).catch(() => {})
+      await remove(item)
+      files.delete(key)
       total -= item.size
     }
   }
-  function schedule (fn) {
-    queue = queue.then(fn).catch(err => warn('磁盘缓存不可用，继续发送菜单', err))
-    return queue
+  // 首次使用及容量调整时核对实际文件；不读取整套图片，不扫描其他目录。
+  async function scan () {
+    if (!diskLimit) return
+    files.clear()
+    for (const theme of themes) {
+      let path
+      try { path = await folder(theme) } catch (err) {
+        if (err.code === 'ENOENT') continue
+        throw err
+      }
+      for (const entry of await readdir(path, { withFileTypes: true })) {
+        if (!diskLimit) return
+        if (!entry.isFile()) continue
+        const match = pattern.exec(entry.name)
+        if (!match) continue
+        const [, key, hash] = match
+        const stat = await lstat(join(path, entry.name)).catch(() => null)
+        if (!stat?.isFile()) continue
+        const item = { theme, name: entry.name, size: stat.size, time: stat.mtimeMs, hash }
+        const old = files.get(key)
+        if (old && old.time >= item.time) {
+          await remove(item)
+        } else {
+          if (old) await remove(old)
+          files.set(key, item)
+        }
+      }
+    }
+    await prune()
+    await saveIndex()
   }
   function configure (cfg) {
     limit = cfg.imageMemory ? cfg.imageMemoryMB * MB : 0
     trim()
     const capacity = cfg.imageDisk ? cfg.imageDiskMB * MB : 0
-    if (capacity !== diskLimit || autoClean !== cfg.imageAutoClean) nextSweep = 0
-    diskLimit = capacity
-    autoClean = cfg.imageAutoClean
-    if (Date.now() >= nextSweep) {
-      nextSweep = Date.now() + 3600_000
-      for (const [key, value] of memory) if (expired(value.time)) drop(key)
-      if (diskLimit) schedule(sweep)
+    if (capacity !== diskLimit) {
+      diskLimit = capacity
+      if (diskLimit) schedule(scan)
     }
   }
   async function get (key, disk) {
     const hit = memory.get(key)
     if (hit) {
-      drop(key)
-      if (!expired(hit.time)) {
-        keep(key, hit.data, hit.time)
-        return hit.data
-      }
+      memory.delete(key)
+      memory.set(key, hit)
+      return hit
     }
     if (!disk || !diskLimit) return
-    const file = join(dir, key + '.img')
-    try {
-      const stat = await lstat(file)
-      if (!stat.isFile() || stat.size <= 32 || stat.size > diskLimit || expired(stat.mtimeMs)) return
-      const buf = await readFile(file)
-      const data = buf.subarray(32)
-      if (!checksum(key, data).equals(buf.subarray(0, 32))) return
-      keep(key, data, stat.mtimeMs)
-      return data
-    } catch (err) {
-      if (err.code !== 'ENOENT') warn('读取图片缓存失败，将重新生成', err)
-    }
-  }
-  function put (key, data, disk) {
-    keep(key, data)
-    if (!disk || !diskLimit || data.length + 32 > diskLimit) return
     return schedule(async () => {
-      if (data.length + 32 > diskLimit) return
-      await mkdir(dir, { recursive: true, mode: 0o700 })
-      const file = join(dir, key + '.img')
-      const temp = `${file}.${randomUUID()}.tmp`
-      await writeFile(temp, Buffer.concat([checksum(key, data), data]), { mode: 0o600, flag: 'wx' })
-      try { await rename(temp, file) } catch (err) {
-        await unlink(temp).catch(() => {})
-        throw err
+      const item = files.get(key)
+      if (!item || item.size > Math.min(diskLimit, 16 * MB)) return
+      try {
+        const file = join(await folder(item.theme), item.name)
+        const stat = await lstat(file)
+        if (!stat.isFile() || stat.size !== item.size) return
+        const data = await readFile(file)
+        if (checksum(key, data) !== item.hash) return
+        keep(key, data)
+        return data
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err
       }
-      await sweep()
+    })
+  }
+  function put (key, data, disk, page = {}) {
+    keep(key, data)
+    if (!disk || !diskLimit || data.length > diskLimit) return
+    return schedule(async () => {
+      if (data.length > diskLimit || !/^[a-f0-9]{64}$/.test(key)) return
+      const theme = page.theme === 'klee' ? 'klee' : 'sigewinne'
+      const id = page.home ? 'home' : /^[0-9-]{1,48}$/.test(page.id) ? page.id : 'page'
+      const hash = checksum(key, data)
+      const name = `${id}-${key}-${hash}.${data[0] === 0xff ? 'jpg' : 'png'}`
+      const path = await folder(theme, true)
+      const file = join(path, name)
+      await atomicWrite(file, data)
+      const old = files.get(key)
+      files.set(key, { theme, name, size: data.length, time: (await lstat(file)).mtimeMs, hash })
+      if (old && (old.name !== name || old.theme !== theme)) await remove(old)
+      await prune()
+      await saveIndex()
     })
   }
   return { configure, get, put, flush: () => queue }

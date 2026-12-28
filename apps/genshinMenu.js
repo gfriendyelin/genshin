@@ -19,15 +19,6 @@ export class GenshinMenu extends plugin {
     })
   }
 
-  init () {
-    images.preload(() => menuStore.active().cfg, cfg => {
-      const menu = menuStore.active()
-      const config = getGenshinConfig()
-      return ['', '1', '2', '3', '6', '希格雯', '可莉'].map(key =>
-        buildMenu({ msg: cfg.primary + key }, config, menu))
-    })
-  }
-
   async showMenu (e = this.e) {
     let menu = menuStore.active()
     if (!menu.parse(String(e.msg || ''))) return false

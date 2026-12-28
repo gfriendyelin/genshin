@@ -12,11 +12,9 @@ const fields = [
   },
   { field: 'imageMemory', label: '内存缓存', defaultValue: true, help: '在内存中复用近期生成的菜单图片。' },
   { field: 'imageMemoryMB', label: '内存上限（MB）', defaultValue: 32, max: 256, help: '可填 1～256 的整数，默认 32。' },
-  { field: 'imageDisk', label: '磁盘缓存', defaultValue: true, help: '在本地保存菜单图片，重启后仍可复用。' },
-  { field: 'imageDiskMB', label: '磁盘上限（MB）', defaultValue: 100, max: 2048, help: '可填 1～2048 的整数，默认 100。' },
-  { field: 'imagePreload', label: '菜单预生成', defaultValue: true, help: '启动后优先预热普通用户的首页和常用分类，需要开启内存或磁盘缓存。' },
-  { field: 'imageMerge', label: '合并重复请求', defaultValue: true, help: '同时请求同一张菜单图片时只生成一次。' },
-  { field: 'imageAutoClean', label: '自动清理过期缓存', defaultValue: true, help: '关闭后不自动清理过期缓存，内存和磁盘容量上限始终生效。' }
+  { field: 'imageDisk', label: '本地图片缓存', defaultValue: true, help: '将菜单图片保存在插件目录，重启后仍可复用。' },
+  { field: 'imageDiskMB', label: '磁盘上限（MB）', defaultValue: 200, max: 2048, help: '可填 1～2048 的整数，默认 200。' },
+  { field: 'imageMerge', label: '合并重复请求', defaultValue: true, help: '同时请求同一张菜单图片时只生成一次。' }
 ]
 
 export const imageDefaults = Object.freeze(Object.fromEntries(fields.map(f => [f.field, f.defaultValue])))

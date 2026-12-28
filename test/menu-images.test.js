@@ -34,17 +34,21 @@ test('并发合并，热命中，重启复用，损坏重建，不复用可变�
   imageMessage(results[0]).file.fill(0)
   assert.equal(imageMessage(results[1]).file[0], 137)
   assert.deepEqual(await images.get(view, orig), png)
-  const [name] = await readdir(dir)
-  assert.match(name, /^[a-f0-9]{64}\.img$/)
+  const [name] = await readdir(join(dir, 'klee'))
+  assert.match(name, /^1-[a-f0-9]{64}-[a-f0-9]{32}\.png$/)
+  const index = JSON.parse(await readFile(join(dir, 'index.json'), 'utf8'))
+  assert.equal(Object.values(index)[0].name, name)
   assert.deepEqual(await create().get(view, orig, render), png)
   assert.equal(count, 1)
-  const file = join(dir, name)
-  await writeFile(file, Buffer.alloc(90))
+  const file = join(dir, 'klee', name)
+  const damaged = Buffer.from(png)
+  damaged[40] ^= 1
+  await writeFile(file, damaged)
   const again = create()
   assert.deepEqual(await again.get(view, orig, render), png)
   await again.flush()
   assert.equal(count, 2)
-  assert.deepEqual((await readFile(file)).subarray(32), png)
+  assert.deepEqual(await readFile(file), png)
   assert.equal(sentOK({ error: ['adapter'] }), false)
 })
 
@@ -99,7 +103,7 @@ test('搜索只缓存原始字节到内存；失败和外部路径不缓存', as
   await assert.rejects(readdir(dir), { code: 'ENOENT' })
 })
 
-test('默认和旧版智能高清直接复用同一份 1560 px 原图，包括预生成与重启', async t => {
+test('默认和旧版智能高清直接复用同一份 1560 px 原图，包括并发与重启', async t => {
   const { create } = await fixture(t)
   const app = create()
   let calls = 0
@@ -113,8 +117,9 @@ test('默认和旧版智能高清直接复用同一份 1560 px 原图，包括�
     return { type: 'image', file: png }
   }
   const legacy = { imageMode: 'smart', imageCompress: true }
-  const [warm, user] = await Promise.all([app.get(view, legacy, render, true), app.get(view, {}, render)])
-  assert.equal(warm, png)
+  const [first, user] = await Promise.all([app.get(view, legacy, render), app.get(view, {}, render)])
+  await app.flush()
+  assert.equal(first, png)
   assert.equal(user, png)
   assert.deepEqual(await create().get(view, {}, render), png)
   assert.equal(calls, 1)
@@ -132,9 +137,9 @@ test('渲染器忽略 PNG 参数时不把 JPEG 存进无损缓存', async t => {
   await app.flush()
 })
 
-test('LRU 和磁盘执行独立容量上限；只清理本模块的过期缓存', async t => {
+test('内存与磁盘独立限容，旧版过期开关不再生效，不删除用户图片', async t => {
   const { dir } = await fixture(t)
-  const cfg = { ...imageDefaults, imageDiskMB: 1, imageMemoryMB: 1 }
+  const cfg = { ...imageDefaults, imageDiskMB: 1, imageMemoryMB: 1, imageAutoClean: true }
   const key = n => String(n).repeat(64)
   const mem = imageCache(dir, assert.fail)
   mem.configure(cfg)
@@ -143,15 +148,98 @@ test('LRU 和磁盘执行独立容量上限；只清理本模块的过期缓存'
   await mem.put(key(3), Buffer.alloc(400000, 3), true)
   assert.equal(await mem.get(key(2), false), undefined)
   assert.equal((await mem.get(key(1), false))[0], 1)
-  assert.equal((await readdir(dir)).length, 2)
-  const old = (await readdir(dir))[0]
-  await utimes(join(dir, old), new Date(0), new Date(0))
-  await writeFile(join(dir, 'user.png'), png)
+  const folder = join(dir, 'sigewinne')
+  assert.equal((await readdir(folder)).length, 2)
+  const old = (await readdir(folder))[0]
+  await utimes(join(folder, old), new Date(0), new Date(0))
+  await writeFile(join(folder, 'user.png'), png)
   const disk = imageCache(dir, assert.fail)
-  disk.configure({ ...cfg, imageAutoClean: false })
+  disk.configure(cfg)
   await disk.flush()
-  assert((await readdir(dir)).includes(old))
-  disk.configure(cfg); await disk.flush()
-  assert(!(await readdir(dir)).includes(old))
-  assert.deepEqual(await readFile(join(dir, 'user.png')), png)
+  assert((await readdir(folder)).includes(old))
+  await disk.put(key(4), Buffer.alloc(400000, 4), true)
+  assert(!(await readdir(folder)).includes(old))
+  assert.deepEqual(await readFile(join(folder, 'user.png')), png)
+})
+
+test('跨重启：默认长期复用，修改时间或索引损坏不影响，资源变化只更新对应主题', async t => {
+  const { dir, root, create } = await fixture(t)
+  const art = join(root, 'menu/klee.webp')
+  await mkdir(join(root, 'menu'))
+  await writeFile(art, 'image A')
+  const calls = []
+  async function renderAll () {
+    const app = create()
+    for (const theme of ['klee', 'sigewinne']) {
+      await app.get({ ...view, theme }, {}, () => { calls.push(theme); return png })
+    }
+    await app.flush()
+  }
+  await renderAll()
+  const [name] = await readdir(join(dir, 'klee'))
+  await utimes(join(dir, 'klee', name), new Date(0), new Date(0))
+  await writeFile(join(dir, 'index.json'), '{broken')
+  await utimes(art, new Date(0), new Date(0))
+  await renderAll()
+  assert.equal(Object.keys(JSON.parse(await readFile(join(dir, 'index.json')))).length, 2)
+  await writeFile(art, 'image A')
+  await renderAll()
+  assert.deepEqual(calls, ['klee', 'sigewinne'])
+  await writeFile(art, 'image B')
+  await renderAll()
+  assert.deepEqual(calls, ['klee', 'sigewinne', 'klee'])
+  await writeFile(join(root, 'menu/menu.css'), 'body{color:red}')
+  await renderAll()
+  assert.deepEqual(calls.slice(3), ['klee', 'sigewinne'])
+})
+
+test('只更新变化的页，按钮和缓存参数不重绘；不同权限、分页不串图', async t => {
+  const { create } = await fixture(t)
+  const pages = [view, { ...view, id: '2' }, { ...view, role: 'master' }, { ...view, current: 2 }]
+  const calls = []
+  const render = (_, __, data) => { calls.push(data.title); return png }
+  const first = create()
+  for (const page of pages) await first.get(page, {}, render)
+  await first.flush()
+  assert.equal(calls.length, 4)
+  const next = create()
+  for (const page of pages) {
+    await next.get({ ...page, title: page.id === '2' ? '新文案' : page.title, buttonColumns: 3, buttons: [{}] }, { imageDiskMB: 64 }, render)
+  }
+  await next.flush()
+  assert.deepEqual(calls.slice(4), ['新文案'])
+  await assert.rejects(next.get({ ...view, title: '新权限' }, {}, () => { throw Error('offline') }), /offline/)
+})
+
+test('创建实例不产生图片，只有实际请求的页面才落盘', async t => {
+  const { create, dir } = await fixture(t)
+  const app = create()
+  await app.flush()
+  await assert.rejects(readdir(dir), { code: 'ENOENT' })
+  const cfg = { imagePreload: true, imageAutoClean: true }
+  await app.get(view, cfg, () => png)
+  await app.flush()
+  assert.equal((await readdir(join(dir, 'klee'))).length, 1)
+  assert.equal(await create().get({ ...view, id: '2' }, cfg), undefined)
+  assert.deepEqual(await create().get(view, cfg), png)
+})
+
+test('磁盘单独启用、JPEG、不可写磁盘回退', async t => {
+  const { create, dir, root } = await fixture(t)
+  const jpeg = Buffer.concat([Buffer.from([255, 216]), Buffer.alloc(40), Buffer.from([255, 217])])
+  const settings = { imageMode: 'fast', imageMemory: false }
+  const disk = create()
+  await disk.get(view, settings, () => jpeg)
+  await disk.flush()
+  const [name] = await readdir(join(dir, 'klee'))
+  assert.match(name, /\.jpg$/)
+  assert.deepEqual(await readFile(join(dir, 'klee', name)), jpeg)
+  assert.deepEqual(await create().get(view, settings), jpeg)
+  const file = join(root, 'no-dir')
+  await writeFile(file, 'untouched')
+  const app = create({ dir: file })
+  assert.equal(await app.get(view, {}, () => png), png)
+  await app.flush()
+  assert.equal(await app.get(view, {}), png)
+  assert.equal(await readFile(file, 'utf8'), 'untouched')
 })

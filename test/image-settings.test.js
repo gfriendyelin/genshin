@@ -13,7 +13,7 @@ const images = cfg => Object.fromEntries(Object.keys(imageDefaults).map(key => [
 test('原神菜单：锅巴图片参数与实际默认值、选项类型及范围一致', () => {
   assert.deepEqual(imageDefaults, {
     imageMode: 'lossless', imageWidth: 1560, imageMemory: true, imageDisk: true,
-    imagePreload: true, imageMerge: true, imageMemoryMB: 32, imageDiskMB: 100, imageAutoClean: true
+    imageMerge: true, imageMemoryMB: 32, imageDiskMB: 200
   })
   assert.deepEqual(images(restoreMenu()), imageDefaults)
   const fields = menuSchemas().filter(s => s.field?.startsWith('menu.image'))
@@ -44,7 +44,7 @@ test('原神菜单：旧版 YAML 只读补默认值，差异保存、热更新�
   const dir = mkdtempSync(join(tmpdir(), 'genshin-image-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const file = join(dir, 'helpMenu.yaml')
-  const old = 'version: 1\nrevision: 6\nchanges:\n  title: 旅行手册\n  showButtons: false\n'
+  const old = 'version: 1\nrevision: 6\nchanges:\n  title: 旅行手册\n  showButtons: false\n  imagePreload: true\n  imageAutoClean: true\n'
   writeFileSync(file, old)
   const store = createMenuStore(file)
   const before = store.active().cfg
@@ -55,7 +55,7 @@ test('原神菜单：旧版 YAML 只读补默认值，差异保存、热更新�
 
   const changes = {
     imageMode: 'fast', imageWidth: 1300, imageMemory: false, imageDisk: false,
-    imagePreload: false, imageMerge: false, imageMemoryMB: 256, imageDiskMB: 2048, imageAutoClean: false
+    imageMerge: false, imageMemoryMB: 256, imageDiskMB: 2048
   }
   store.save({ ...changes, imageWidth: '1300', imageMemoryMB: '256', revision: '6' })
   assert.deepEqual(store.active().cfg, { ...before, ...changes })
