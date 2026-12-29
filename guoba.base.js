@@ -4,6 +4,19 @@ import { menuSchemas } from './model/menu/guoba.js'
 import { menuStore } from './model/menu/store.js'
 import { MenuError } from './model/menu/settings.js'
 import _ from 'lodash'
+import { exchangeLimits, exchangeLimitValue, exchangePolicy } from './model/AutoExchangePolicy.js'
+
+function exchangeLimitSchemas () {
+  return Object.entries(exchangeLimits).map(([key, { label, help, defaultValue, min, max }]) => {
+    const schema = { field: `config.${key}`, label, bottomHelpMessage: help }
+    if (typeof defaultValue === 'boolean') return { ...schema, component: 'Switch' }
+    const componentProps = { placeholder: String(defaultValue) }
+    if (typeof defaultValue === 'number') {
+      return { ...schema, component: 'InputNumber', required: true, componentProps: { ...componentProps, min, max, precision: 0 } }
+    }
+    return { ...schema, component: 'Input', required: true, componentProps }
+  })
+}
 
 // 不同宿主/适配器保存群列表的位置不同：全局 Bot.gl、Bot.gml，或账号对象 Bot[uin].gl/gml。
 function listGroups () {
@@ -188,7 +201,7 @@ export function supportGuoba() {
         {
           field: 'config.autoExchangeRetryIntervals',
           label: '重试间隔（分钟）',
-          bottomHelpMessage: '允许重试时的等待分钟数，默认 5,10；超出列表沿用最后一项。服务端指定更长冷却时以服务端为准。',
+          bottomHelpMessage: '单项任务的重试间隔，默认 5,10；超出列表沿用最后一项。不能缩短限流退避或服务端要求的冷却。',
           component: 'Input',
           required: true,
           componentProps: {
@@ -210,13 +223,13 @@ export function supportGuoba() {
         {
           field: 'config.autoExchangeNotifyFailure',
           label: '全部失败时通知',
-          bottomHelpMessage: '默认开启。关闭后，本批最终结果全部失败时静默，仍保留失败记录。',
+          bottomHelpMessage: '默认开启。关闭后，本批最终结果全部失败时不推送批次汇总，仍保留失败记录。限流与熔断提醒单独设置。',
           component: 'Switch',
         },
         {
           field: 'config.autoExchangeDebug',
-          label: '脱敏诊断日志',
-          bottomHelpMessage: '仅记录游戏、脱敏 UID、阶段、状态码、分类及次数；不输出请求内容、兑换码或凭据。',
+          label: '普通任务调试日志（脱敏）',
+          bottomHelpMessage: '默认关闭。额外记录普通任务的游戏、脱敏 UID、阶段、状态码、分类及次数；与详细限流诊断分开设置。',
           component: 'Switch',
         },
         {
@@ -248,7 +261,7 @@ export function supportGuoba() {
         {
           field: 'config.autoExchangeConcurrency',
           label: '账号并发数',
-          bottomHelpMessage: '同时处理的账号数（1-8，默认3）；越大扫描越快，但请求更密集',
+          bottomHelpMessage: '同时处理的账号数（1–8，默认 3）。同账号或同一游戏仍串行提交，跨账号也遵守游戏间隔。',
           component: 'InputNumber',
           required: true,
           componentProps: {
@@ -269,6 +282,11 @@ export function supportGuoba() {
             options: groupList
           }
         },
+        {
+          component: 'SOFT_GROUP_BEGIN',
+          label: '自动兑换 · 星铁与限流保护'
+        },
+        ...exchangeLimitSchemas(),
         {
           component: 'SOFT_GROUP_BEGIN',
           label: 'api设置'
@@ -767,6 +785,7 @@ export function supportGuoba() {
       // 获取配置数据方法（用于前端填充显示数据）
       getConfigData() {
         const config = getGenshinConfig()
+        Object.assign(config, exchangePolicy(config))
         return {
           api: Cfg.getConfig('api'),
           white: Cfg.getConfig('white'),
@@ -799,6 +818,14 @@ export function supportGuoba() {
         if (menu.reset === 'all') fields.set('config.menuTheme', 'sigewinne')
         const theme = fields.get('config.menuTheme')
         if (fields.has('config.menuTheme') && !['sigewinne', 'klee', '希格雯', '可莉'].includes(theme)) return Result.error('请选择有效的菜单背景')
+        // 全部校验通过后才能保存；防止一张表中前几项已经落盘，后面的退避参数才报错。
+        for (const [key, spec] of Object.entries(exchangeLimits)) {
+          const name = `config.${key}`
+          if (!fields.has(name)) continue
+          const value = exchangeLimitValue(key, fields.get(name))
+          if (value === undefined) return Result.error(`${spec.label}设置无效。${spec.help}`)
+          fields.set(name, value)
+        }
         try {
           if (Object.keys(menu).length) menuStore.save(menu)
         } catch (err) {

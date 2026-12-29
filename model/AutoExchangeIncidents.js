@@ -1,13 +1,14 @@
 import { randomBytes } from 'node:crypto'
 import { STATUS_TEXT } from './AutoExchangeResult.js'
+import { readService, restriction } from './AutoExchangeLimits.js'
+export { games } from './AutoExchangePolicy.js'
 
 // 活跃异常随原任务/失败记录一起提交。只有已经结束的历史使用 30 天窗口，查询不参与调度。
 const ARCHIVE = 'genshin:autoExchange:closed:v1'
 const DAYS_30 = 30 * 86400
 const historyStart = () => Date.now() - DAYS_30 * 1000
-export const games = { gs: '原神', sr: '崩坏：星穹铁道', zzz: '绝区零', pet: '星布谷地' }
 export const phases = { roles: '角色预检', local: '绑定核对', submit: '兑换提交', hold: '账号暂停，未提交', interrupted: '上次提交中断', legacy: '旧版记录', wait: '暂缓，尚未提交' }
-export const states = { retry: '等待重试', stopped: '已停止重试', verify: '等待核对', recovered: '已恢复', skipped: '已跳过', cancelled: '绑定移除，已取消', deferred: '等待账号冷却' }
+export const states = { retry: '等待重试', stopped: '已停止重试', verify: '等待核对', recovered: '已恢复', skipped: '已跳过', cancelled: '绑定移除，已取消', deferred: '等待冷却或恢复' }
 const issues = { network: '网络异常或超时', response: '响应无法解析', redirect: '响应发生跳转' }
 const number = n => Number.isSafeInteger(n) ? n : undefined
 const counter = n => Math.max(0, number(Number(n)) || 0)
@@ -21,7 +22,7 @@ export function taskId () {
 export function reason (event) {
   const text = STATUS_TEXT[known(STATUS_TEXT, event.status, 'failed')]
   if (event.status === 'rate_limited') {
-    if (event.phase === 'wait') return '同账号其他任务限流'
+    if (event.phase === 'wait') return event.service ? '兑换接口限流' : '同账号其他任务限流'
     if (event.phase === 'legacy') return '限流或冷却，旧版未记录状态码'
     if (event.http === 429) return 'HTTP 429 接口限流'
     return event.retcode === 429 || event.phase === 'roles' ? '业务限流' : '兑换业务冷却或限流'
@@ -32,7 +33,7 @@ export function reason (event) {
 function snapshot (task, info, at) {
   return {
     id: task.reportId || taskId(), game: task.game, uid: String(task.uid),
-    code: /^[\p{L}\p{N}_-]{1,64}$/u.test(task.code) ? task.code : '（格式异常，不展示）',
+    code: /^[\p{L}\p{N}_-]{1,64}$/u.test(task.code) ? task.code : '（格式异常，不展示）', expiresAt: number(task.expiresAt),
     qqs: info?.conflict ? [] : qqList(info?.qqs ?? task.qqs ?? [task.qq]),
     firstAt: at, events: [], count: 0
   }
@@ -92,6 +93,7 @@ export async function archiveIncident (item) {
 
 export async function readIncidents (app, taskHash, dueKey) {
   const max = app.getMaxAttempts()
+  const services = new Map()
   const field = row => app.taskField(row.game, row.uid, row.code)
   // 先取任务，再取终态，避免查询恰逢任务从队列转入失败表时出现空窗。
   const items = new Map()
@@ -107,16 +109,19 @@ export async function readIncidents (app, taskHash, dueKey) {
         incident = fromRecord({ ...task, status: task.failurePending || task.lastStatus }, max, field(task))
         if (!task.failurePending) incident.state = 'retry'
       }
-      if (!incident && task.account && task.status === 'pending' && !task.attempts) {
+      if (task.account && (incident?.state === 'retry' || (!incident && task.status === 'pending' && !task.attempts))) {
+        if (!services.has(task.game)) services.set(task.game, await readService(task.game))
+        const limit = restriction(services.get(task.game), task.account)
         if (!cooldowns.has(task.account)) cooldowns.set(task.account, Number(await redis.get(`genshin:autoExchange:accountCooldown:${task.account}`)))
-        const until = cooldowns.get(task.account)
-        if (until > Date.now()) {
-          incident = { ...snapshot(task, null, 0), state: 'deferred', nextAt: until,
-            events: [{ at: 0, phase: 'wait', status: 'rate_limited', attempts: 0, checks: 0, max }] }
+        const until = Math.max(cooldowns.get(task.account) || 0, limit.until)
+        if (!incident && (until > Date.now() || limit.manual)) {
+          incident = { ...snapshot(task, null, 0), state: 'deferred',
+            events: [{ at: 0, phase: 'wait', status: 'rate_limited', service: !!limit.count, attempts: 0, checks: 0, max }] }
         }
+        if (incident) Object.assign(incident, { nextAt: Math.max(task.nextAt || 0, until), manual: limit.manual })
       }
       if (!incident) continue
-      if (incident.state === 'retry') incident.nextAt = task.nextAt
+      if (incident.state === 'retry' && !task.account) incident.nextAt = task.nextAt
       if (task.failurePending || task.ledgerPending) incident.pendingWrite = true
       items.set(field(task), incident)
     }

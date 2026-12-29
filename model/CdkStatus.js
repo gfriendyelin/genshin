@@ -28,11 +28,15 @@ export function isInvalidMessage (message) {
   return /(兑换码|cdk|cdkey|礼包码|激活码).{0,12}(不存在|无效|错误|不正确|格式)|(不存在|无效|错误|不正确|格式).{0,6}(兑换码|cdk|cdkey|礼包码|激活码)|^(不存在|无效|错误|格式错误|不正确)$|invalid\s*(cdk|cdkey|code)/i.test(message)
 }
 
-/** HTTP Retry-After 支持秒数和 HTTP 日期。无有效指示时至少等一分钟。 */
-export function getCdkRetryDelay (retryAfter, now = Date.now()) {
+/** 只返回毫秒数，不保存原始响应头。区分有效的 60 秒和缺省的 60 秒。 */
+export function parseCdkRetryAfter (retryAfter, now = Date.now()) {
   const value = String(retryAfter ?? '').trim()
   const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now
-  return Number.isSafeInteger(now + delay) && delay >= 0 ? Math.max(1000, delay) : 60_000
+  if (Number.isSafeInteger(now + delay) && delay >= 0) return delay
+}
+
+export function getCdkRetryDelay (retryAfter, now = Date.now()) {
+  return Math.max(1000, parseCdkRetryAfter(retryAfter, now) ?? 60_000)
 }
 
 function parseRetcode (value) {

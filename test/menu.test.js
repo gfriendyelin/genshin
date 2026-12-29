@@ -14,8 +14,8 @@ test('内置分类与全部条目的编号、开关和字段可回读', () => {
   assert.deepEqual(editMenu(cfg, cfg), cfg)
   assert.equal(builtins.size, 18)
   const rows = [...builtins.keys()].flatMap(id => cfg['items' + id])
-  assert.equal(rows.length, 152)
-  assert.equal(new Set(rows.map(r => r.id)).size, 152)
+  assert.equal(rows.length, 172)
+  assert.equal(new Set(rows.map(r => r.id)).size, rows.length)
   const fields = menuSchemas().filter(s => s.field?.startsWith('menu.'))
   assert.deepEqual(fields.map(x => x.field.slice(5)).sort(), [...Object.keys(cfg), 'revision', 'reset'].sort())
   assert.equal(menuSchemas().filter(s => s.component === 'Divider').length, 11)
@@ -90,17 +90,65 @@ test('排序与改名不改变编号，旧别名和新别名都生效，隐藏�
 })
 
 test('同一功能的组合开关、隐藏和仅主人条目在图片数据与文字中一致', () => {
-  const cfg = restoreMenu({ offMode: 'hide', items2: [
+  const cfg = restoreMenu({ paginate: false, offMode: 'hide', items2: [
     { id: '2-01', scope: access[2] }, { id: '2-02', hidden: true }, { id: '2-03', removed: true }
   ] })
   const text = (r, flags) => textMenu(query('2', r, cfg, flags))
-  assert.doesNotMatch(text(0), /#签到|\*签到|#米游社签到|多体力|体力推送阈值/)
+  assert.doesNotMatch(text(0), /#签到|\*签到|#米游社全部签到|多体力|体力推送阈值/)
   assert.match(text(2), /#签到/)
   assert.match(text(0, { Note: true }), /多体力/)
   assert.doesNotMatch(text(0, { Note: true }), /体力推送阈值/)
   assert.match(text(0, { Note: true, NoteTask: true }), /体力推送阈值/)
   cfg.offMode = 'mark'
   assert.match(text(0), /〔未开启〕#体力/)
+})
+
+test('自动兑换管理保留旧指令编号；总开关关闭时主人仍能翻页查看管理和私聊限制', () => {
+  const cfg = restoreMenu({ offMode: 'hide' })
+  const items = new Map(cfg.items61.map(row => [row.id, row.cmd]))
+  assert.deepEqual(['61-01', '61-02', '61-03', '61-04', '61-05'].map(id => items.get(id)), [
+    '#开启自动兑换', '#关闭自动兑换', '#自动兑换失败列表', '#重试自动兑换失败', '#重置兑换重试'
+  ])
+  const first = show('#原神菜单兑换自动兑换', 2, cfg)
+  assert.equal(first.restricted, '主人专用')
+  for (const game of ['原神', '崩铁', '星铁', '绝区零', '星布谷地']) assert.ok(first.tip.includes(game), game)
+  const firstText = textMenu(first)
+  for (const cmd of ['#自动兑换状态', '#崩铁自动兑换状态', '#暂停崩铁自动兑换', '#恢复崩铁自动兑换']) assert.ok(firstText.includes(cmd), cmd)
+  assert.match(firstText, /不清除限流冷却/)
+  const next = show(first.next, 2, cfg)
+  assert.equal(next.prev, first.command)
+  for (const cmd of ['#自动兑换失败列表', '#自动兑换限流记录']) {
+    const row = next.groups.flatMap(g => g.rows).find(r => r.cmd === cmd)
+    assert.match(row.description, /仅首位维护主人私聊/)
+  }
+  for (const role of [0, 1]) {
+    assert.ok(show(first.command, role, cfg).error)
+    assert.ok(show(first.next, role, cfg).error)
+    assert.doesNotMatch(JSON.stringify(query('6', role, cfg)), /自动兑换/)
+  }
+})
+
+test('普通帮助区分游戏与社区签到，提供四款游戏的手动兑换和可用记录示例', () => {
+  const cfg = restoreMenu({ paginate: false })
+  const text = id => textMenu(query(id, 0, cfg))
+  assert.match(text('2'), /#米游社全部签到/)
+  assert.match(text('2'), /#米游社原神签到/)
+  assert.doesNotMatch(text('2'), /#米游社签到|#社区全部签到/)
+  assert.match(text('21'), /#今年星琼统计/)
+  assert.doesNotMatch(text('21'), /\*今年星琼统计/)
+  for (const prefix of ['#', '*', '%', '，']) {
+    assert.ok(text('1').includes(prefix + '绑定uid'))
+    assert.ok(text('6').includes(prefix + '可用兑换码'))
+    assert.ok(text('6').includes(prefix + '兑换码使用'))
+  }
+  assert.match(text('5'), /\*光锥联动记录/)
+  assert.match(text('53'), /#充值汇率 USD 99\.99/)
+  assert.doesNotMatch(text('7'), /#设置默认攻略|#删除别名/)
+  assert.match(textMenu(query('8', 2, cfg)), /#设置默认攻略2/)
+  assert.match(textMenu(query('81', 2, cfg)), /#删除失效用户.*备份/)
+  for (const role of [0, 1]) assert.ok(query('81', role, cfg).error)
+  const all = [...builtins.keys()].map(id => textMenu(query(id, 2, cfg))).join('\n')
+  assert.doesNotMatch(all, /#我的(?:ck|sk)|#ck代码|#强制(?:导入|导出)|#重置用户缓存|已核对/i)
 })
 
 test('新增分类与分组、改名、删除、单页和整套恢复可往返保存', () => {

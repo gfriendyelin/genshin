@@ -1,6 +1,7 @@
 import fetch from 'node-fetch'
 import { games, matchesRole, regionType } from './AutoExchangeIdentity.js'
 import { exchangeResult } from './AutoExchangeResult.js'
+import { parseCdkRetryAfter } from './CdkStatus.js'
 
 // 单次 HTTP 操作，不内嵌刷新、重发、设备注册或验证流程。响应原文不离开此层。
 async function request (phase, url, cookie, options = {}) {
@@ -17,6 +18,14 @@ async function request (phase, url, cookie, options = {}) {
       try { meta.payload = await res.json() } catch { return { ...exchangeResult(phase), http: res.status, issue: 'response' } }
     } else res.body?.destroy?.()
     const outcome = exchangeResult(phase, meta)
+    if (res.status === 429) {
+      const mime = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
+      outcome.responseKind = mime === 'application/json' || mime?.endsWith('+json') ? 'JSON' : mime === 'text/html' ? 'HTML' : '其他或未知'
+      outcome.retryAfterMs = parseCdkRetryAfter(meta.retryAfter)
+      outcome.hasRetryAfter = Boolean(meta.retryAfter?.trim())
+      // 同时要求安全验证的 429 仍须遵守等待时间，分类保持 verification。
+      outcome.cooldown ??= Math.max(1000, outcome.retryAfterMs ?? 60_000)
+    }
     const raw = meta.payload?.retcode
     const retcode = typeof raw === 'string' && /^-?\d+$/.test(raw.trim()) ? Number(raw) : raw
     return { ...outcome, http: res.status, retcode: Number.isSafeInteger(retcode) ? retcode : undefined }
@@ -41,6 +50,11 @@ export async function submitExchange ({ game, uid, code }, cookie, device) {
   const fields = { cdkey: code, game_biz: biz, lang: 'zh-cn', region, uid: String(uid) }
   const url = new URL(`https://${host}/common/apicdkey/api/webExchangeCdkey`)
   const headers = { Referer: 'https://webstatic.mihoyo.com/' }
+  if (game === 'sr') {
+    // 有副作用的 GET 不应缓存；时间戳只用于国服星铁自动兑换。
+    fields.t = String(Date.now())
+    headers['Cache-Control'] = 'no-store'
+  }
   if (game === 'pet') {
     url.pathname += 'Risk'
     headers['Content-Type'] = 'application/json'

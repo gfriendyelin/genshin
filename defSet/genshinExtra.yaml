@@ -15,6 +15,16 @@ autoExchangeVerifyRole: true
 autoExchangeRefreshCk: true
 autoExchangeNotifyFailure: true
 autoExchangeDebug: false
+# 星铁开关只管自动提交。总开关开启时，暂停星铁仍检测新码、保留队列。
+autoExchangeSrEnable: true
+autoExchangeSrInterval: 15000 # 毫秒，6000–60000；原单码间隔更长时取较长值
+# 仅兑换提交 HTTP 429 触发以下保护。切换开关不缩短已生效的冷却。
+autoExchangeServiceCooldown: true # 同游戏跨账号共享暂停，关闭时只暂停对应账号
+autoExchangeBackoffMinutes: "30,60" # 1–1440 的整数分钟，逗号分隔，非递减；服务端更长优先
+autoExchangeBreakerThreshold: 3 # 连续 429 熔断次数，2–10；熔断后须主人手动恢复
+autoExchangeProbe: true # 冷却后未熔断时试兑一项；关闭时每次 429 后都需手动恢复
+autoExchangeLimitNotify: true # 限流及熔断仅私聊首位维护主人
+autoExchangeDiagnostics: true # 详细脱敏限流诊断，独立于普通任务调试日志
 # 仅保留旧字段兼容性。自动兑换不会生成、替换或写回设备信息。
 autoExchangeDeviceAutoGenerate: false
 autoExchangeDeviceAutoReplace: false

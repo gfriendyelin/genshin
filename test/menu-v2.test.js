@@ -57,14 +57,16 @@ test('三层目录与单独别名等价，改名、排序、换上级仍能用�
 
 test('权限链同时约束编号、别名、跨页、快捷、示例、移动后的管理指令', () => {
   const cfg = restoreMenu({ paginate: false, example: '61', categories: [{ id: '1', scope: access[1] }, { id: '61', parent: '11' }],
-    quick: [{ target: '61' }], related: [{ source: '2', target: '61' }], items61: [{ id: '61-01', page: '2' }] })
+    quick: [{ target: '61' }], related: [{ source: '2', target: '61' }],
+    items61: ['61-01', '61-07', '61-10'].map(id => ({ id, page: '2' })) })
   const show = render(cfg)
   for (const role of [{}, admin]) {
     for (const key of ['61', '自动兑换', '账号设备自动兑换']) assert(show('#原神菜单' + key, role).error)
-    assert.doesNotMatch(JSON.stringify(show('#原神菜单2', role)), /开启自动兑换|自动兑换管理/)
+    assert.doesNotMatch(JSON.stringify(show('#原神菜单2', role)), /自动兑换/)
     assert.doesNotMatch(JSON.stringify(show('#原神菜单', role)), /自动兑换管理/)
   }
-  assert.match(textMenu(show('#原神菜单2', master)), /开启自动兑换/)
+  const moved = textMenu(show('#原神菜单2', master))
+  for (const cmd of ['#开启自动兑换', '#崩铁自动兑换状态', '#自动兑换限流记录']) assert.ok(moved.includes(cmd), cmd)
   assert.equal(show('#原神菜单11', admin).restricted, '群管理')
   assert.equal(render(editMenu(cfg, { scope: access[2] }))('#原神菜单2', admin), null)
   for (const id of ['61', '71', '8', '81']) assert.throws(() => restoreMenu({ categories: [{ id, scope: access[0] }] }), /权限/)

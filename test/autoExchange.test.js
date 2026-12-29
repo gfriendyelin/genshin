@@ -4,8 +4,8 @@ import { test } from 'node:test'
 
 // 只替换云崽宿主、外部服务及存储。使用实际的分区、URL 构建、HTTP 分支和兑换分类。
 const stubs = new Map(Object.entries({
-  '../../../lib/plugins/plugin.js': 'export default class {}',
-  '../../../lib/common/common.js': 'export default { sleep(ms) { globalThis.waits.push(ms) } }',
+  '../../../lib/plugins/plugin.js': 'export default class { constructor(opts) { Object.assign(this, opts) } }',
+  '../../../lib/common/common.js': 'export default { sleep(ms) { globalThis.waits.push(ms); globalThis.advanceMs(ms) } }',
   '../../../lib/config/config.js': 'export default {masterQQ:[12345]}',
   '../../../../lib/config/config.js': 'export default {}',
   '../Cfg.js': 'export default { getConfig: () => ({}) }',
@@ -13,8 +13,8 @@ const stubs = new Map(Object.entries({
   './db/index.js': `export const UserDB={findAll:()=>globalThis.dbUsers(),findByPk:id=>globalThis.dbUsers().find(u=>u.id===id)},
     MysUserDB={findAll:()=>globalThis.dbRows(),findByPk:id=>globalThis.dbRows().find(r=>r.ltuid===id)}`,
   '../model/GenshinExtras.js': 'export const getGenshinConfig = () => globalThis.settings, saveExtra = () => {}',
-  '../model/CnCodes.js': 'export const getCnCodes = null',
-  '../model/LiveCodes.js': 'export const getLiveCodes = null, hasLiveCodes = null',
+  '../model/CnCodes.js': 'export const getCnCodes = game => globalThis.source(game)',
+  '../model/LiveCodes.js': 'export const getLiveCodes = null, hasLiveCodes = () => false',
   '../model/SignTaskNotice.js': 'export const sendSignTaskNotice = (...a) => globalThis.notices.push(a)',
   '../getDeviceFp.js': 'export default {}',
   'node-fetch': 'export default (...args) => globalThis.fakeFetch(...args)',
@@ -41,6 +41,7 @@ function fixture (t, responses, max = 3) {
   const archive = new Map()
   const history = key => key === 'genshin:autoExchange:closed:v1'
   let now = 1_800_000_000_000
+  globalThis.advanceMs = ms => { now += ms }
   t.mock.method(Date, 'now', () => now)
   t.mock.method(MysApi, 'refreshCk', () => ({ ok: false }))
   globalThis.logger = Object.fromEntries(['warn', 'info', 'error', 'mark'].map(k => [k, msg => logs.push(msg)]))
@@ -66,7 +67,7 @@ function fixture (t, responses, max = 3) {
   }
   globalThis.fakeFetch = async (input, opts) => {
     const url = new URL(input)
-    calls.push({ url, ...opts })
+    calls.push({ url, at: Date.now(), ...opts })
     const write = url.pathname.includes('webExchangeCdkey')
     if (write) requests.push(url)
     const reply = write ? responses[Math.min(requests.length - 1, responses.length - 1)] : await roleReply(url)
@@ -74,6 +75,7 @@ function fixture (t, responses, max = 3) {
     const headers = new Headers()
     if (reply.retryAfter) headers.set('Retry-After', reply.retryAfter)
     if (reply.challenge) headers.set('x-rpc-aigis', reply.challenge)
+    if (reply.mime) headers.set('Content-Type', reply.mime)
     return { ok: !reply.httpStatus, headers, status: reply.httpStatus || 200, json: () => structuredClone(reply) }
   }
   globalThis.redis = {
@@ -113,6 +115,12 @@ function fixture (t, responses, max = 3) {
         redis.set(keys[0], args[1]); return 1
       }
       if (data.get(keys[0]) !== args[0]) return 0
+      if (keys[0].includes(':service:') && keys.length === 3) {
+        if (args[2] === 'start' && data.has(keys[2])) return 0
+        redis.set(keys[1], args[1])
+        if (args[2] === 'resume') redis.del(keys[2])
+        return 1
+      }
       return script.includes('EXPIRE') ? 1 : Number(data.delete(keys[0]))
     }
   }
@@ -135,13 +143,14 @@ function fixture (t, responses, max = 3) {
 }
 
 test('星铁自动兑换实际提交到国服接口，参数与账号一致，B 服和外服不提交', async t => {
-  const { app, add, poll, uid, requests, queue } = fixture(t, [{ retcode: 0 }])
+  const { app, add, poll, uid, requests, queue, calls } = fixture(t, [{ retcode: 0 }])
   await add(); await add('500000002'); await add('800000003')
   await poll(2)
   assert.equal(requests.length, 1)
   const [url] = requests
   assert.equal(url.origin + url.pathname, 'https://hkrpg-api.mihoyo.com/common/apicdkey/api/webExchangeCdkey')
-  assert.deepEqual(Object.fromEntries(url.searchParams), { game_biz: 'hkrpg_cn', region: 'prod_gf_cn', lang: 'zh-cn', uid, cdkey: 'TEST' })
+  assert.deepEqual(Object.fromEntries(url.searchParams), { game_biz: 'hkrpg_cn', region: 'prod_gf_cn', lang: 'zh-cn', uid, cdkey: 'TEST', t: String(calls[1].at) })
+  assert.equal(calls[1].headers['Cache-Control'], 'no-store')
   assert.equal(await app.isDone('sr', uid, 'TEST'), true)
   assert.equal(queue.size, 0)
 })
@@ -516,10 +525,11 @@ const owner = (user_id = 12345) => ({ user_id, isMaster: true, isGroup: false, r
 
 test('首次 429 即可查询，未提交码只算等待；重启后 3 次提交仍只记一项', async t => {
   const { app, uid, add, poll, incidents, requests, logs, advance } = fixture(t, [limited])
+  app.config.autoExchangeLimitNotify = false
   await add(); await add(uid, 'NEXT'); await poll(1, 0)
   const [first, waiting] = await incidents()
   assert.equal(first.state, 'retry')
-  assert.equal(first.nextAt, Date.now() + 900000)
+  assert.equal(first.nextAt, Date.now() + 1800000)
   assert.equal(waiting.state, 'deferred')
   assert.equal(requests.length, 1)
   assert.match(incidentTotals([first, waiting])[0], /失败 0 项/)
@@ -530,7 +540,7 @@ test('首次 429 即可查询，未提交码只算等待；重启后 3 次提交
   assert.match(query, /等待重试/); assert.match(query, /兑换提交 HTTP:429/)
   assert.ok(query.includes(first.id)); assert.match(query, /最早重试/)
   assert.ok(logs.some(s => s.includes(first.id) && s.includes('提交:1/3')))
-  advance(15); await poll(1, 15); await poll(1, 0)
+  advance(30); await poll(1, 60); await poll(1, 0)
   const [row] = await app.getFailedRecords()
   assert.equal(row.incident.id, first.id); assert.equal(row.incident.count, 3)
   assert.deepEqual(row.incident.events.map(e => e.attempts), [1, 2, 3])
@@ -553,7 +563,7 @@ test('角色预检一次、兑换提交两次均限流仍在等待，同一条�
   const { add, poll, incidents, requests, advance } = fixture(t, [limited, limited, { retcode: 0 }])
   const success = roleReply
   globalThis.roleReply = () => limited
-  await add(); await poll(); globalThis.roleReply = success; await poll(2)
+  await add(); await poll(); globalThis.roleReply = success; await poll(2, 60)
   const [open] = await incidents()
   assert.equal(open.state, 'retry'); assert.deepEqual(open.events.map(e => e.phase), ['roles', 'submit', 'submit'])
   await poll(1, 0)
@@ -567,6 +577,7 @@ test('角色预检一次、兑换提交两次均限流仍在等待，同一条�
 
 test('私聊明细关联全部 QQ，去重、排除非 QQ；群和默认日志不泄露明文，不额外提交', async t => {
   const { app, uid, add, poll, requests, incidents, logs, calls } = fixture(t, [limited], 1)
+  app.config.autoExchangeLimitNotify = false
   app.config.autoExchangePushGroup = ['888888']
   await add(uid, 'PRIVATE_CODE')
   const original = dbUsers
@@ -605,6 +616,7 @@ test('同 QQ 跨游戏、同角色多个码：分游戏、按角色和 QQ 分别
 
 test('终止后失败列表写入异常：任务仍可查，补写不发请求，错误文本也脱敏', async t => {
   const { app, add, poll, incidents, logs, requests } = fixture(t, [limited], 1)
+  app.config.autoExchangeLimitNotify = false
   const save = redis.set
   redis.set = (k, v, opts) => {
     if (k.endsWith(':failedList')) throw new Error('redis-error:PRIVATE_CODE:123456789')
@@ -707,17 +719,18 @@ test('多 QQ 返回顺序变化不阻止原账号；换绑不能改写首次异�
   assert.equal(after.state, 'stopped')
 })
 
-test('冷却键保存失败仍保留原始 429，等待不短于 Retry-After，不打印原始错误', async t => {
+test('游戏冷却保存失败仍保留原始 429，提交占位阻止其他任务，不打印原始错误', async t => {
   const { add, poll, incidents, logs, requests } = fixture(t, [limited])
   const put = redis.set
   redis.set = (key, val, opts) => {
-    if (key.includes(':accountCooldown:')) throw Error('cookie-private')
+    if (key.endsWith(':service:sr') && JSON.parse(val).history.length) throw Error('cookie-private')
     return put(key, val, opts)
   }
   await add(); await poll(1, 0)
   const [row] = await incidents()
-  assert.equal(row.events[0].http, 429); assert.equal(row.nextAt, Date.now() + 900000)
-  await poll(2, 5); assert.equal(requests.length, 1)
+  assert.equal(row.events[0].http, 429); assert.equal(row.nextAt, Date.now() + 1800000)
+  await add('100000002'); await poll(2, 90); assert.equal(requests.length, 1)
+  assert.match(logs.join('\n'), /限流状态写入失败/)
   assert.doesNotMatch(logs.join('\n'), /cookie-private/)
 })
 
@@ -730,4 +743,216 @@ test('解绑取消在途任务后仍能查到历史；无效码归跳过，不�
   assert.deepEqual(rows.map(r => r.state).sort(), ['cancelled', 'skipped'])
   assert.match(incidentTotals(rows)[0], /失败 0 项/)
   assert.equal(requests.length, 2)
+})
+
+async function command (app, msg, event = owner()) {
+  app.e = { ...event, msg }
+  const rule = app.rule.find(rule => rule.reg.test(msg))
+  assert.ok(rule, msg)
+  return app[rule.fnc]()
+}
+
+test('五个码按原一小时时间线回放：仅两次提交，切码和重启不重置，第三次熔断', async t => {
+  const { app, uid, requests, add, advance, queue, calls, logs } = fixture(t, [{ httpStatus: 429 }])
+  for (let i = 0; i < 5; i++) await add(uid, `DEMO_${i}`)
+  let last = 0
+  for (const minute of [0, 6, 12, 17, 22, 27, 33, 39, 44, 49, 54, 60]) {
+    advance(minute - last)
+    last = minute
+    await new autoExchange().runWorkflow([], {})
+  }
+  assert.equal(requests.length, 2)
+  assert.equal(queue.size, 5)
+  assert.equal(calls.length, 4)
+  assert.match(await command(app, '#崩铁自动兑换状态'), /连续限流 2 次.*冷却至/)
+  // 让不同账号的码先到期，验证共享计数不依赖先前任务。
+  advance(33)
+  await add('100000002', 'OTHER')
+  const tasks = await app.getDueTasks()
+  for (const task of tasks.filter(task => task.uid === uid)) {
+    task.nextAt = Date.now() + 60000
+    await app.saveTask(task, task.nextAt)
+  }
+  await new autoExchange().runWorkflow([], {})
+  assert.equal(requests[2].searchParams.get('uid'), '100000002')
+  advance(24 * 60)
+  await new autoExchange().runWorkflow([], {})
+  assert.equal(requests.length, 3)
+  assert.equal([...queue.values()].reduce((n, entry) => n + JSON.parse(entry.raw).attempts, 0), 3)
+  assert.match(await command(app, '#星铁自动兑换状态'), /连续限流 3 次.*熔断/)
+  assert.equal(notices.length, 3)
+  assert.match(notices.at(-1)[0], /已熔断.*#恢复崩铁自动兑换[\s\S]*DEMO_0/)
+  assert.doesNotMatch(logs.join('\n'), /DEMO_|OTHER|100000002|fake_first/)
+})
+
+test('多账号同时到期只发一次；同一账号的其他游戏不受星铁 HTTP 429 影响', async t => {
+  const { app, uid, requests, calls, add, poll, incidents } = fixture(t, [limited, { retcode: 0 }])
+  await add(); await add(uid, 'GS', 'gs')
+  for (let i = 2; i <= 8; i++) await add(`10000000${i}`)
+  app.config.autoExchangeConcurrency = 8
+  await poll(2, 5)
+  assert.deepEqual(requests.map(url => url.searchParams.get('game_biz')), ['hkrpg_cn', 'hk4e_cn'])
+  assert.equal(requests[1].searchParams.has('t'), false)
+  assert.equal(calls.length, 4)
+  assert.equal((await incidents()).filter(row => row.state === 'deferred').length, 7)
+  assert.deepEqual(waits, [6000])
+})
+
+test('跨账号星铁串行、同角色复用预检，冷却后仅确认成功才放行后续任务', async t => {
+  const { app, add, uid, calls, requests, advance, poll } = fixture(t, [limited, new Error('lost'), { retcode: 0 }])
+  await add(); await add('100000002'); await add('100000002', 'B'); await add('100000002', 'C')
+  await poll(1, 30)
+  await new autoExchange().runWorkflow([], {})
+  assert.equal(requests.length, 2)
+  await poll(1, 0)
+  assert.equal(requests.length, 2)
+  advance(30)
+  await poll(1, 0)
+  assert.equal(requests.length, 5)
+  assert.equal(calls.length, 8)
+  assert.deepEqual(waits, [15000, 15000])
+  assert.doesNotMatch(await command(app, '#崩铁自动兑换状态'), /限流|熔断/)
+  assert.equal((await app.getFailedRecords())[0].uid, uid)
+})
+
+test('四个账号串行且遵守更长的原间隔；换轮和换实例也生效', async t => {
+  const { app, add, calls, poll } = fixture(t, [{ retcode: 0 }])
+  app.config.autoExchangeInterval = 24000
+  app.config.autoExchangeSrInterval = 12000
+  for (let i = 1; i <= 3; i++) await add(`10000000${i}`)
+  await poll(1, 0); await add('100000004')
+  await new autoExchange().runWorkflow([], {})
+  assert.deepEqual(waits, [24000, 24000, 24000])
+  const writes = calls.filter(c => c.url.pathname.includes('webExchange'))
+  assert.deepEqual(writes.map(c => c.at - writes[0].at), [0, 24000, 48000, 72000])
+})
+
+test('Retry-After HTTP 日期更长时优先；关闭试兑、恢复、重置、切换共享都不能提前提交', async t => {
+  const response = { httpStatus: 429, mime: 'text/html; private-marker', message: 'private-marker' }
+  const { app, add, advance, requests, poll, logs } = fixture(t, [response, { retcode: 0 }])
+  response.retryAfter = new Date(Date.now() + 7200000).toUTCString()
+  app.config.autoExchangeProbe = false
+  await add(); await poll(1, 0)
+  const history = await command(app, '#自动兑换限流记录')
+  assert.match(history, /响应 HTML · Retry-After：7200 秒 · 实际退避 7200 秒/)
+  assert.doesNotMatch(history + logs.join(' '), /private-marker|100000001|fake_first/)
+  app.config.autoExchangeServiceCooldown = false
+  await add('100000002')
+  await command(app, '#重置兑换重试')
+  assert.match(await command(app, '#恢复星铁自动兑换'), /不提前结束冷却.*\n.*冷却至/)
+  advance(119); await poll(1, 1)
+  assert.equal(requests.length, 1)
+  await poll(1, 0); assert.equal(requests.length, 3)
+})
+
+test('自定义 1,2 分钟、阈值 2，熔断后新码仍入队，仅首位主人收到待兑码及到期提示', async t => {
+  const { app, add, uid, requests, poll, advance, logs } = fixture(t, [{ httpStatus: 429 }, { httpStatus: 429 }, { retcode: 0 }])
+  Object.assign(app.config, { autoExchangeBackoffMinutes: '1，2', autoExchangeBreakerThreshold: 2, autoExchangePushGroup: ['99999'] })
+  await add(); await add(uid, 'NEXT'); await poll(2, 1)
+  assert.equal(requests.length, 2)
+  advance(10)
+  await app.saveBaseline('sr', [])
+  const expiresAt = Date.now() + 3600000
+  globalThis.source = game => game === 'sr' ? { codes: ['NEW_CODE'], deadlines: { new_code: expiresAt } } : { codes: [] }
+  await app.runWorkflow([], await app.detectNewCodes())
+  await poll(1, 0)
+  assert.equal(requests.length, 2)
+  assert.equal((await app.getTask('sr', uid, 'NEW_CODE')).attempts, 0)
+  assert.equal(notices.length, 3)
+  assert.match(notices[2][0], /NEW_CODE · 有效期：\d{4}-/)
+  for (const [, options] of notices) {
+    assert.deepEqual(options.groups, [])
+    assert.deepEqual(options.masterQQ, [12345])
+  }
+  assert.doesNotMatch(logs.join(' '), /NEW_CODE|100000001|fake_first/)
+  await command(app, '#恢复崩铁自动兑换'); await poll()
+  assert.equal(requests.length, 5)
+  assert.match(await command(app, '#自动兑换状态'), /星穹铁道：正常 · 队列 0 项/)
+})
+
+test('星铁独立开关、主人暂停与命令别名；暂停期间不预检，恢复不改变面板', async t => {
+  const { app, add, calls, poll } = fixture(t, [{ retcode: 0 }])
+  for (const game of ['崩铁', '星铁', '原神', '绝区零', '星布谷地', '星布']) {
+    await command(app, `#暂停${game}自动兑换`)
+    assert.match(await command(app, `#${game}自动兑换状态`), /主人暂停/)
+    await command(app, `#恢复${game}自动兑换`)
+  }
+  await add(); await command(app, '#暂停崩铁自动兑换')
+  await new autoExchange().runWorkflow([], {})
+  app.config.autoExchangeSrEnable = false
+  assert.match(await command(app, '#恢复崩铁自动兑换'), /锅巴已关闭/)
+  await poll(); assert.equal(calls.length, 0)
+  app.config.autoExchangeSrEnable = true
+  await poll(); assert.equal(calls.length, 2)
+})
+
+test('预检途中暂停会回滚提交占位，恢复后重新核验角色和绑定', async t => {
+  const { app, add, uid, requests, poll } = fixture(t, [{ retcode: 0 }])
+  await add()
+  const ok = roleReply
+  globalThis.roleReply = async url => { await command(app, '#暂停崩铁自动兑换'); return ok(url) }
+  await poll()
+  assert.equal(requests.length, 0)
+  assert.equal((await app.getTask('sr', uid, 'TEST')).attempts, 0)
+  await command(app, '#恢复崩铁自动兑换')
+  globalThis.roleReply = () => ({ retcode: 0, data: { list: [] } })
+  await poll()
+  assert.equal(requests.length, 0)
+  assert.equal((await app.getFailedRecords())[0].status, 'role_mismatch')
+})
+
+test('关闭共享后只暂停该游戏对应账号；安全验证与 HTTP 429 同时出现仍保留验证分类', async t => {
+  const { app, add, poll, requests, logs } = fixture(t, [{ httpStatus: 429, challenge: 'private-marker' }, { retcode: 0 }])
+  app.config.autoExchangeServiceCooldown = false
+  await add(); await add('100000002'); await poll()
+  assert.equal(requests.length, 2)
+  assert.equal((await app.getFailedRecords())[0].status, 'verification')
+  assert.match(await command(app, '#自动兑换限流记录'), /需要安全验证.*\n账号连续限流 1 次/)
+  assert.doesNotMatch(logs.join(' '), /private-marker/)
+})
+
+test('限流记录权限、关闭诊断与提醒；不保存响应头原文，拒绝访问前不读 Redis', async t => {
+  const { app, add, data, poll, logs } = fixture(t, [{ httpStatus: 429, retryAfter: 'private-marker', mime: 'private-marker' }])
+  app.config.autoExchangeDiagnostics = app.config.autoExchangeLimitNotify = false
+  await add(); await poll()
+  const read = t.mock.method(redis, 'get')
+  for (const e of [{ ...owner(), guild_id: '9' }, { ...owner(), isGroup: true }, owner(23456), { ...owner(), originalUserId: 23456 }, { ...owner(), message_type: 'group' }]) {
+    assert.match(await command(app, '#自动兑换限流记录', e), /首位维护主人私聊/)
+  }
+  for (const msg of ['#暂停崩铁自动兑换', '#恢复原神自动兑换', '#自动兑换状态']) {
+    assert.match(await command(app, msg, { ...owner(), isMaster: false }), /仅主人/)
+  }
+  assert.equal(read.mock.callCount(), 0)
+  assert.equal(notices.length, 0)
+  const history = await command(app, '#自动兑换限流记录')
+  assert.match(history, /HTTP 429/)
+  assert.doesNotMatch(history + logs.join(' ') + data.get('genshin:autoExchange:service:sr'), /Retry-After|responseKind|private-marker|fake_first/)
+})
+
+test('主快照写入异常，手动恢复仍遵守备用冷却截止时间', async t => {
+  const { app, add, poll, requests, advance } = fixture(t, [{ httpStatus: 429, retryAfter: '7200' }, { retcode: 0 }])
+  const run = redis.eval
+  redis.eval = (script, opts) => {
+    if (opts.arguments[2] === 'finish') throw Error('write failed')
+    return run(script, opts)
+  }
+  await add(); await poll(1, 0)
+  redis.eval = run
+  await add('100000002')
+  assert.match(await command(app, '#恢复崩铁自动兑换'), /冷却至/)
+  advance(119); await poll(1, 1); assert.equal(requests.length, 1)
+  await poll(1, 0); assert.equal(requests.length, 3)
+})
+
+test('角色预检期间真实设备绑定发生变化时不使用旧设备提交', async t => {
+  const { uid, data, add, poll, requests, app } = fixture(t, [{ retcode: 0 }])
+  await add()
+  const ok = roleReply
+  globalThis.roleReply = url => {
+    data.set(`genshin:device_fp:${uid}:id`, 'changed')
+    return ok(url)
+  }
+  await poll()
+  assert.equal(requests.length, 0)
+  assert.equal((await app.getFailedRecords())[0].status, 'device_unavailable')
 })

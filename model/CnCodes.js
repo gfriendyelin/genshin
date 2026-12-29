@@ -13,29 +13,33 @@ function readGachage(html, now) {
   const rows = panel.matchAll(/(<div\b(?=[^>]*\sdata-code-row=")[^>]*>)([\s\S]*?)(?=<div\b[^>]*\sdata-code-row="|$)/g)
   const codes = new Set()
   const unverified = new Set()
+  const deadlines = Object.create(null)
   for (const [, tag, body] of rows) {
     const code = tag.match(/\sdata-code-row="([\p{L}\p{N}_-]{3,64})"/u)?.[1]
     if (!code || /\bis-expired\b/.test(tag)) continue
     const expires = tag.match(/\sdata-expires="([^"]+)"/)?.[1]
     if (expires && !(Date.parse(expires) > now)) continue
     codes.add(code)
+    if (expires) deadlines[code.toLowerCase()] = Date.parse(expires)
     if (/\bclass="[^"]*\bunverified\b/.test(body)) unverified.add(code)
   }
-  return { codes: [...codes], unverified: [...unverified] }
+  return { codes: [...codes], unverified: [...unverified], deadlines }
 }
 
 function readPetCodes(text, now) {
   const data = JSON.parse(text)
   if (!Array.isArray(data?.codes)) throw new Error('星布谷地国服兑换码接口格式异常')
   const codes = new Set()
+  const deadlines = Object.create(null)
   for (const row of data.codes) {
     const code = typeof row?.code === 'string' ? row.code.trim() : ''
     if (!/^[A-Za-z0-9_-]{3,64}$/.test(code)) continue
     const expires = typeof row.expires_at === 'string' ? row.expires_at.trim() : ''
     if (expires && !(Date.parse(expires) > now)) continue
     codes.add(code)
+    if (expires) deadlines[code.toLowerCase()] = Date.parse(expires)
   }
-  return { codes: [...codes], unverified: [...codes] }
+  return { codes: [...codes], unverified: [...codes], deadlines }
 }
 
 async function readSource(url, parse, now) {

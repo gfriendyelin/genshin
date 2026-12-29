@@ -10,6 +10,10 @@ import { sendSignTaskNotice } from '../model/SignTaskNotice.js'
 import { readExchangeAccounts, bindingCurrent } from '../model/AutoExchangeAccounts.js'
 import { exchangeCookie, readBoundDevice, regionType } from '../model/AutoExchangeIdentity.js'
 import { verifyExchangeRole, submitExchange } from '../model/AutoExchangeClient.js'
+import { exchangePolicy } from '../model/AutoExchangePolicy.js'
+import {
+  ExchangeGuard, controlService, gameAlias, limitText, localTime, readService, serviceStatus
+} from '../model/AutoExchangeLimits.js'
 import { ACCOUNT_HOLDS, COMPLETED, RETRYABLE, STATUS_TEXT, maskUid } from '../model/AutoExchangeResult.js'
 import {
   archiveIncident, closeIncident, fromRecord, games as GAME_NAME, readIncidents, recordFailure, reopenIncident, taskId
@@ -78,6 +82,8 @@ let lastRetryPollAt = 0
 let failedListWrite = Promise.resolve()
 
 const AUTO_GAMES = ['gs', 'sr', 'zzz', 'pet']
+const gameNames = Object.keys(gameAlias).join('|')
+const serviceCommand = new RegExp(`^#?(?:(${gameNames})?自动兑换状态|(暂停|恢复)(${gameNames})自动兑换|自动兑换限流记录)$`)
 // 任务状态
 const TASK_PENDING = 'pending'
 const TASK_RETRY_WAIT = 'retry_wait'
@@ -120,6 +126,10 @@ export class autoExchange extends plugin {
         {
           reg: /^#?重试自动兑换失败(?:\s*已核对)?$/,
           fnc: 'retryFailed'
+        },
+        {
+          reg: serviceCommand,
+          fnc: 'manageService'
         }
       ]
     })
@@ -237,13 +247,56 @@ export class autoExchange extends plugin {
     return this.e.reply(`自动兑换码已${enabled ? '开启' : '关闭'}`)
   }
 
+  privateOwner () {
+    if (this.e.isGroup || this.e.group_id || this.e.guild_id || this.e.channel_id ||
+      (this.e.message_type && this.e.message_type !== 'private')) return false
+    const target = maintenanceTarget(botCfg)
+    return target && String(this.e.user_id) === String(target.masterQQ[0]) &&
+      String(this.e.originalUserId ?? this.e.user_id) === String(target.masterQQ[0])
+  }
+
+  async manageService () {
+    if (!this.e.isMaster) return this.e.reply('该命令仅主人可用')
+    const match = serviceCommand.exec(this.e.msg)
+    if (!match) return false
+    const [, name, action, target] = match
+    const game = gameAlias[target || name]
+    const history = this.e.msg.endsWith('限流记录')
+    if (history && !this.privateOwner()) return this.e.reply('仅限首位维护主人私聊查看限流记录')
+    try {
+      const config = getGenshinConfig()
+      if (history) {
+        const events = []
+        for (const key of AUTO_GAMES) {
+          for (const item of (await readService(key)).history) events.push({ game: key, ...item })
+        }
+        if (!events.length) return this.e.reply('暂无自动兑换提交 HTTP 429 记录')
+        const details = exchangePolicy(config).autoExchangeDiagnostics
+        const rows = events.sort((a, b) => b.at - a.at).slice(0, 10)
+        return this.e.reply(rows.map(row => limitText(row.game, row, details)).join('\n\n'))
+      }
+      const lines = [`自动兑换总开关：${config.autoExchangeEnable ? '开启' : '关闭'}`]
+      if (action) {
+        lines.push(await controlService(this, game, action === '暂停'))
+        if (action === '恢复') {
+          hasPendingQueue = true
+          lastRetryPollAt = 0
+        }
+      }
+      const tasks = await this.getDueTasks('+inf')
+      for (const key of game ? [game] : AUTO_GAMES) {
+        lines.push(await serviceStatus(key, config, await readService(key), tasks.filter(t => t.game === key).length))
+      }
+      return this.e.reply(lines.join('\n'))
+    } catch {
+      return this.e.reply('自动兑换状态暂不可用，请检查 Redis 后重新查询')
+    }
+  }
+
   /** 与重试入口分开：查询同时看在途、待补写、终止和已恢复的任务，绝不重新入队。 */
   async showFailedList () {
     if (!this.e.isMaster) return this.e.reply('该命令仅主人可用')
-    if (this.e.isGroup || this.e.group_id || this.e.guild_id || this.e.channel_id ||
-      (this.e.message_type && this.e.message_type !== 'private')) return this.e.reply('请主人私聊查看自动兑换失败列表')
-    const target = maintenanceTarget(botCfg)
-    if (!target || String(this.e.user_id) !== String(target.masterQQ[0])) return this.e.reply('仅限首位维护主人私聊查看完整记录')
+    if (!this.privateOwner()) return this.e.reply('仅限首位维护主人私聊查看完整记录')
     try {
       const rows = await readIncidents(this, TASK_HASH_KEY, TASK_DUE_KEY)
       if (!rows.length) return this.e.reply('当前没有失败、待核对或近 30 天已处理的异常记录')
@@ -449,6 +502,7 @@ export class autoExchange extends plugin {
       if (scanAborted) return
       let codes = []
       let rawMap = {} // codeKey -> 原始兑换码
+      const deadlines = Object.create(null)
       let cnSuccess = false
       let fetchError = null
 
@@ -461,6 +515,8 @@ export class autoExchange extends plugin {
         for (let code of (result?.codes || []).map(normalizeCode).filter(Boolean)) {
           if (!allowUnverified && unverified.has(codeKey(code))) continue
           rawMap[codeKey(code)] = code
+          const at = result.deadlines?.[codeKey(code)]
+          if (Number.isSafeInteger(at)) deadlines[codeKey(code)] = at
         }
         codes = Object.keys(rawMap)
         if (!allowUnverified && unverified.size) {
@@ -543,6 +599,7 @@ export class autoExchange extends plugin {
       detection[game] = {
         codes,
         rawMap,
+        deadlines,
         knownCodes,
         // 新码统一用原始兑换码（保存原始码，不依赖码源后续是否继续返回）
         newCodes: [...freshKeys, ...pendingKeys].map(k => rawMap[k] || k).filter(Boolean),
@@ -572,6 +629,7 @@ export class autoExchange extends plugin {
 
     let summary = []
     let biliSkips = {}
+    const added = new Set()
 
     for (let game of games) {
       if (scanAborted) break
@@ -605,7 +663,7 @@ export class autoExchange extends plugin {
       if (detect && detect.newCodes && detect.newCodes.length) {
         for (let code of detect.newCodes) {
           for (let uid of uidList) {
-            await this.ensureTask(game, uid, gameCks[uid], code)
+            if (await this.ensureTask(game, uid, gameCks[uid], code, detect.deadlines?.[codeKey(code)])) added.add(game)
           }
         }
         // 全部账号入队后才推进基线。中途失败时，下次由 ensureTask 去重补齐。
@@ -623,8 +681,9 @@ export class autoExchange extends plugin {
         if (await this.isAccountReady(game, uid)) continue
         let created = 0
         for (let code of current) {
-          if (await this.ensureTask(game, uid, gameCks[uid], code)) created++
+          if (await this.ensureTask(game, uid, gameCks[uid], code, detect.deadlines?.[codeKey(code)])) created++
         }
+        if (created) added.add(game)
         if (await this.markAccountReady(game, uid)) {
           logger.info(`[自动兑换码] ${GAME_NAME[game]} UID:${maskUid(uid)} 首次纳入自动兑换，补兑 ${created} 个当前可用码`)
         }
@@ -641,6 +700,7 @@ export class autoExchange extends plugin {
     }
 
     const baseInterval = Math.max(MIN_REDEEM_INTERVAL, Math.round(Number(this.config.autoExchangeInterval) || 6000))
+    const guard = new ExchangeGuard(this, baseInterval)
     let concurrency = Math.max(1, Math.min(8, Number(this.config.autoExchangeConcurrency) || DEFAULT_ACCOUNT_CONCURRENCY))
     const groups = new Map()
     for (const task of tasks) {
@@ -669,17 +729,18 @@ export class autoExchange extends plugin {
           for (const { task, info } of list) {
             if (scanAborted) break
             if (Number(await redis.get(this.cooldownKey(task.game, task.uid))) > Date.now()) continue
-            const wait = Number(await redis.get(paceKey)) - Date.now()
-            if (!hold && wait > 0) {
-              if (wait > 60_000) break // 长间隔留到下一轮，不长期占用调度线程
-              await common.sleep(wait)
+            const execute = async ticket => {
+              if (scanAborted || !await this.renewLock(lockKey, token)) return
+              return this.processTask(task, info, hold, guard, ticket)
             }
-            // 长批次续租；丢失租约后不能再处理后续码。
-            if (scanAborted || !await this.renewLock(lockKey, token)) break
-            const item = await this.processTask(task, info, hold, paceKey, baseInterval)
+            // 纯补写和中断核对不发请求，不应被暂停或冷却挡住。
+            const localOnly = task.failurePending || task.ledgerPending || task.submitting || task.lastMessage === '上次兑换未确认结果'
+            const item = localOnly ? await execute(null)
+              : await guard.run(task.game, account, paceKey, ms => common.sleep(ms), execute)
             if (!item) continue
             summary.push(item)
             if (ACCOUNT_HOLDS.has(item.status)) hold = item.status
+            if (item.limit && item.status === 'rate_limited') continue // 仅暂停对应游戏，不阻塞其余游戏
             if (['rate_limited', 'renewed', 'unknown', 'check_failed'].includes(item.status)) break
           }
         } finally {
@@ -692,6 +753,9 @@ export class autoExchange extends plugin {
 
     if (scanAborted) logger.info('[自动兑换码] 任务已关闭，未完成的码保留到下次任务')
     if (summary.length) traceRound(summary)
+    if (guard.policy.autoExchangeLimitNotify && (added.size || summary.some(item => item.limit))) {
+      try { await this.sendLimits(summary, added, guard.policy) } catch { noticeLog.warn() }
+    }
     if (summary.some(item => item?.notify)) {
       await this.sendSummary(summary, biliSkips)
       logger.info('[自动兑换码] 本轮结束，已处理汇总')
@@ -724,8 +788,8 @@ export class autoExchange extends plugin {
   }
 
   /** 读取所有到期任务；Redis 不可用由调用方安全处理 */
-  async getDueTasks () {
-    let fields = await redis.zRangeByScore(TASK_DUE_KEY, '-inf', Date.now())
+  async getDueTasks (through = Date.now()) {
+    let fields = await redis.zRangeByScore(TASK_DUE_KEY, '-inf', through)
     if (!fields.length) return []
     let raws = await redis.hmGet(TASK_HASH_KEY, fields)
     let tasks = []
@@ -761,7 +825,7 @@ export class autoExchange extends plugin {
   }
 
   /** 确保任务存在（新码/新账号补兑），已存在则复用，不消耗已有尝试次数 */
-  async ensureTask (game, uid, ckInfo, code) {
+  async ensureTask (game, uid, ckInfo, code, expiresAt) {
     let existing = await this.getTask(game, uid, code)
     if (existing) return false
     const done = await this.isDone(game, uid, code)
@@ -774,6 +838,7 @@ export class autoExchange extends plugin {
       qqs: ckInfo?.qqs,
       reportId: taskId(),
       code: normalizeCode(code), // 保存原始兑换码
+      expiresAt,
       status: TASK_PENDING,
       attempts: 0,
       nextAt: 0,
@@ -805,7 +870,7 @@ export class autoExchange extends plugin {
   }
 
   // 只读预检和兑换提交分开计数，预检不会消耗实际提交次数，也不能无限重试。
-  async prepare (task, info) {
+  async prepare (task, info, verified) {
     const cookie = exchangeCookie(info)
     if (!cookie || info.conflict || (task.account && task.account !== accountKey(info)) ||
       (task.qq && String(task.qq) !== String(info.qq)) || regionType(task.game, task.uid) !== 'cn') {
@@ -814,14 +879,23 @@ export class autoExchange extends plugin {
     if (!/^[\p{L}\p{N}_-]{1,64}$/u.test(task.code)) return { status: 'invalid' }
     try {
       if (!await bindingCurrent(task, info)) return { status: 'account_mismatch' }
-      if (this.config.autoExchangeVerifyRole !== false || task.refreshTried) {
-        const role = await verifyExchangeRole(task, cookie)
-        if (role.status !== 'ready') return role
-      }
       const device = await readBoundDevice(info)
       if (!device || (task.game === 'pet' && device.incomplete)) return { status: 'device_unavailable' }
+      let check = '关闭'
+      if (this.config.autoExchangeVerifyRole !== false || task.refreshTried) {
+        // 仅本轮内、同一角色及同一份绑定资料复用。每个码仍实时复核本地登录和设备。
+        const key = crypto.createHash('sha256').update(JSON.stringify([task.game, task.uid, info.ltuid, info.qq, cookie, device])).digest('hex')
+        if (verified.has(key) && !task.refreshTried) check = '复用'
+        else {
+          const role = await verifyExchangeRole(task, cookie)
+          if (role.status !== 'ready') return role
+          if (JSON.stringify(await readBoundDevice(info)) !== JSON.stringify(device)) return { status: 'device_unavailable' }
+          verified.add(key)
+          check = '通过'
+        }
+      }
       if (!await bindingCurrent(task, info)) return { status: 'account_mismatch' }
-      return { status: 'ready', cookie, device }
+      return { status: 'ready', cookie, device, check }
     } catch {
       return { status: 'check_failed' }
     }
@@ -846,7 +920,7 @@ export class autoExchange extends plugin {
     }
   }
 
-  async processTask (item, info, hold, paceKey, baseInterval) {
+  async processTask (item, info, hold, guard, ticket) {
     const { game, uid, code } = item
     const key = TASK_LOCK_PREFIX + this.taskField(game, uid, code)
     const token = await this.acquireLock(key)
@@ -891,22 +965,30 @@ export class autoExchange extends plugin {
       }
       // 数据库行顺序不固定。只在原 QQ 仍绑定同一通行证时沿用它，随后仍执行实时核验。
       if (task.qq && info.qqs?.includes(String(task.qq))) info = { ...info, qq: task.qq }
-      let outcome = uncertain ? { status: 'unknown' } : hold ? { status: hold } : await this.prepare(task, info)
+      if (!ticket && !uncertain) return null
+      let outcome = uncertain ? { status: 'unknown' } : hold ? { status: hold } : await this.prepare(task, info, guard.verified)
       if (scanAborted) return null
       task.account ||= accountKey(info)
       delete task.deviceId
       delete task.deviceReplaced
       let submitted = false
+      let limit
       if (outcome.status === 'ready') {
-        await redis.set(paceKey, String(Date.now() + baseInterval), { PX: baseInterval })
-        if (scanAborted) return null
+        const before = structuredClone(task)
         // 单次写入前持久化占位。失败时不提交；意外中断时仅提示核对，不盲目重投。
         task.attempts++
         task.checks = 0
         task.submitting = true
         await this.deferTask(task, 'unknown')
-        submitted = true
+        try {
+          submitted = !scanAborted && Boolean(await guard.start(ticket))
+        } finally {
+          if (!submitted) await this.saveTask(before, before.nextAt || 0)
+        }
+        if (!submitted) return null
+        const { check } = outcome
         outcome = await submitExchange(task, outcome.cookie, outcome.device)
+        limit = await guard.finish(ticket, outcome, check)
       }
       delete task.submitting
       if (outcome.status === 'ck_expired' && !hold && task.attempts < max) {
@@ -925,7 +1007,7 @@ export class autoExchange extends plugin {
       }
       let stored = true
       try {
-        if (cooldown) {
+        if (cooldown && !limit) {
           const until = String(Date.now() + cooldown)
           // 单个冷却键写失败也不能丢掉本次 429 的原始阶段和计数；本轮仍会停止此账号。
           const writes = await Promise.allSettled([
@@ -948,7 +1030,7 @@ export class autoExchange extends plugin {
       } else if (this.config.autoExchangeDebug === true) {
         logger.info(`[自动兑换码] ${GAME_NAME[game]} UID:${maskUid(uid)} ${submitted ? '提交' : '预检'} HTTP:${outcome.http ?? '-'} retcode:${outcome.retcode ?? '-'} ${status} 提交:${task.attempts}/${max}`)
       }
-      return { game, uid, status, notify: !retry, incident: task.incident }
+      return { game, uid, status, notify: !retry, incident: task.incident, limit }
     } finally {
       await this.releaseLock(key, token)
     }
@@ -1343,6 +1425,43 @@ export class autoExchange extends plugin {
   // ============================================================
   // 每项任务只在终态或耗尽次数后汇总，避免把重试过程重复推送给群友。
   // ============================================================
+
+  async sendLimits (summary, added, policy) {
+    const target = maintenanceTarget(botCfg)
+    if (!target) return logger.warn('[自动兑换码] 未配置维护主人，未发送限流私聊')
+    const events = summary.filter(item => item.limit)
+    const tasks = await this.getDueTasks('+inf')
+    for (const game of new Set([...added, ...events.map(item => item.game)])) {
+      const rows = events.filter(item => item.game === game)
+      const state = await readService(game)
+      const manual = Object.values(state.scopes).some(scope => scope.manual)
+      if (!rows.length && !manual) continue
+      const pending = tasks.filter(t => t.game === game && !t.ledgerPending && !t.failurePending && !t.submitting)
+      const lines = rows.map(({ limit }) => limitText(game, limit, policy.autoExchangeDiagnostics))
+      if (!lines.length) lines.push(`${GAME_NAME[game]}自动兑换仍有熔断，新任务已保留。`)
+      lines.push(`队列待处理 ${pending.length} 项。`)
+      if (manual) {
+        // 只给首位维护主人，按码去重，不附带任何玩家身份或凭据。
+        const candidates = pending.filter(t => state.scopes['*']?.manual || state.scopes[t.account]?.manual)
+        for (const item of rows) if (item.limit.manual && item.incident) candidates.push(item.incident)
+        const codes = new Map()
+        for (const { code, expiresAt } of candidates) {
+          if (!/^[\p{L}\p{N}_-]{1,64}$/u.test(code) || codes.has(codeKey(code))) continue
+          codes.set(codeKey(code), `${code} · 有效期：${localTime(expiresAt)}`)
+        }
+        if (codes.size) lines.push('请在游戏内或官方兑换页面核对领取，以下时间以官方为准（北京时间）：', ...codes.values())
+      }
+      let message = ''
+      for (const line of lines) {
+        if (message.length + line.length > 1500) {
+          await sendSignTaskNotice(message, { groups: [], ...target, log: noticeLog, label: '自动兑换限流提醒' })
+          message = ''
+        }
+        message += `${line}\n`
+      }
+      await sendSignTaskNotice(message, { groups: [], ...target, log: noticeLog, label: '自动兑换限流提醒' })
+    }
+  }
 
   async sendSummary (summary, biliSkips = {}) {
     const items = summary.filter(item => item.notify)

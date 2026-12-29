@@ -10,7 +10,7 @@ const gameName = key => Object.hasOwn(games, key) ? games[key] : '未知游戏'
 const latest = row => row.events.at(-1)
 const statusLine = e => `${phases[e.phase]} HTTP:${e.http ?? '-'} retcode:${e.retcode ?? '-'} ${reason(e).replace(/^HTTP 429 /, '')}`
 const tries = e => `提交:${e.attempts}/${e.max}${e.checks ? ` · 预检失败:${e.checks}/${e.max}` : ''}`
-const retryTime = row => ['retry', 'deferred'].includes(row.state) ? ` · 最早重试:${row.nextAt ? when(row.nextAt) : '待调度'}` : ''
+const retryTime = row => row.manual ? ' · 已熔断，需主人恢复' : ['retry', 'deferred'].includes(row.state) ? ` · 最早重试:${row.nextAt ? when(row.nextAt) : '待调度'}` : ''
 const isFailure = row => row.state === 'stopped' || row.state === 'verify'
 
 // 一份完整报告只允许送给配置中的首位维护主人。保留其机器人映射，不使用其他主人的回退链。
