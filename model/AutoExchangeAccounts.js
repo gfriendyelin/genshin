@@ -8,13 +8,16 @@ import Cfg from './Cfg.js'
 export async function readExchangeAccounts (games) {
   const excluded = Cfg.getConfig('banuid')
   const cks = Object.fromEntries(games.map(game => [game, {}]))
-  const users = await UserDB.findAll({ attributes: ['id', 'ltuids'], raw: true })
+  const users = await UserDB.findAll({ attributes: ['id', 'type', 'ltuids'], raw: true })
   const bindings = new Map()
-  for (const { id, ltuids } of users) {
+  for (const { id, type, ltuids } of users) {
     if (!id || !ltuids) continue
     for (const key of String(ltuids).split(',')) {
       const ltuid = key.trim()
-      if (ltuid && !bindings.has(ltuid)) bindings.set(ltuid, id)
+      if (!ltuid) continue
+      // 保留原来的执行身份。其他已绑定 QQ 仅用于维护，不复制任务，不扩展提交权限。
+      if (!bindings.has(ltuid)) bindings.set(ltuid, { qq: id, qqs: new Set() })
+      if ((!type || type === 'qq') && /^[1-9]\d{4,11}$/.test(String(id))) bindings.get(ltuid).qqs.add(String(id))
     }
   }
 
@@ -26,7 +29,7 @@ export async function readExchangeAccounts (games) {
       raw: true
     })
     for (const row of rows) {
-      const qq = bindings.get(String(row.ltuid))
+      const { qq, qqs } = bindings.get(String(row.ltuid)) || {}
       if (!qq || !row.ck) continue
       const uids = typeof row.uids === 'string' ? JSON.parse(row.uids) : row.uids
       if (!uids || typeof uids !== 'object' || Array.isArray(uids)) throw new Error('角色列表格式异常')
@@ -42,7 +45,7 @@ export async function readExchangeAccounts (games) {
             continue
           }
           cks[game][uid] = {
-            qq, uid, ltuid: row.ltuid, device_id: row.device,
+            qq, qqs: [...qqs], uid, ltuid: row.ltuid, device_id: row.device,
             ck: row.ck
           }
         }

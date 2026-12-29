@@ -10,16 +10,18 @@ async function request (phase, url, cookie, options = {}) {
       method: options.body ? 'POST' : 'GET', headers, body: options.body,
       redirect: 'error', signal: AbortSignal.timeout(15_000), size: 256 * 1024
     })
-    if (res.redirected || (res.url && res.url !== url.toString())) return exchangeResult(phase)
+    if (res.redirected || (res.url && res.url !== url.toString())) return { ...exchangeResult(phase), issue: 'redirect' }
     const challenge = res.headers.get('x-rpc-aigis')?.trim()
     const meta = { http: res.status, retryAfter: res.headers.get('retry-after'), challenge: challenge && challenge !== '{}' }
-    if (res.ok && !meta.challenge) meta.payload = await res.json()
-    else res.body?.destroy?.()
+    if (res.ok && !meta.challenge) {
+      try { meta.payload = await res.json() } catch { return { ...exchangeResult(phase), http: res.status, issue: 'response' } }
+    } else res.body?.destroy?.()
     const outcome = exchangeResult(phase, meta)
-    const retcode = meta.payload?.retcode
+    const raw = meta.payload?.retcode
+    const retcode = typeof raw === 'string' && /^-?\d+$/.test(raw.trim()) ? Number(raw) : raw
     return { ...outcome, http: res.status, retcode: Number.isSafeInteger(retcode) ? retcode : undefined }
   } catch {
-    return exchangeResult(phase)
+    return { ...exchangeResult(phase), issue: 'network' }
   }
 }
 
@@ -27,8 +29,9 @@ export async function verifyExchangeRole (task, cookie) {
   const url = new URL('https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie')
   url.searchParams.set('game_biz', games[task.game].biz)
   const result = await request('roles', url, cookie)
-  if (result.status !== 'roles') return result
-  return { status: matchesRole(result.roles, task) ? 'ready' : 'role_mismatch' }
+  if (result.status !== 'roles') return { ...result, phase: 'roles' }
+  return matchesRole(result.roles, task) ? { status: 'ready' }
+    : { status: 'role_mismatch', phase: 'roles', http: result.http, retcode: result.retcode }
 }
 
 export async function submitExchange ({ game, uid, code }, cookie, device) {

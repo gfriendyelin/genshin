@@ -30,12 +30,16 @@ const { autoExchange } = await import('../apps/autoExchange.js')
 const { default: MysApi } = await import('../model/mys/mysApi.js')
 const { exchangeResult } = await import('../model/AutoExchangeResult.js')
 const { exchangeCookie, regionType } = await import('../model/AutoExchangeIdentity.js')
+const { readIncidents } = await import('../model/AutoExchangeIncidents.js')
+const { maintenanceTarget, reportHtml, reportPages, privateText, incidentTotals } = await import('../model/AutoExchangeReport.js')
 hooks.deregister()
 
 const login = (id, version = 'first') => `ltuid_v2=${id};account_id_v2=${id};account_mid_v2=fake;cookie_token_v2=v2_fake_${version};`
 const biz = { sr: 'hkrpg_cn', gs: 'hk4e_cn', zzz: 'nap_cn', pet: 'hyg_cn' }
 function fixture (t, responses, max = 3) {
   const data = new Map(), queue = new Map(), requests = [], calls = [], logs = []
+  const archive = new Map()
+  const history = key => key === 'genshin:autoExchange:closed:v1'
   let now = 1_800_000_000_000
   t.mock.method(Date, 'now', () => now)
   t.mock.method(MysApi, 'refreshCk', () => ({ ok: false }))
@@ -82,16 +86,32 @@ function fixture (t, responses, max = 3) {
     hGet: (_, k) => queue.get(k)?.raw,
     hDel: (_, k) => queue.delete(k), zRem: (_, k) => queue.delete(k),
     hmGet: (_, keys) => keys.map(k => queue.get(k)?.raw),
-    zRangeByScore: (_, lo, hi) => [...queue.keys()].filter(k => hi === '+inf' || queue.get(k).due <= hi),
+    zRangeByScore: (key, lo, hi) => history(key)
+      ? [...archive.keys()].filter(k => archive.get(k) >= lo)
+      : [...queue.keys()].filter(k => hi === '+inf' || queue.get(k).due <= hi),
     multi () {
       return {
         hSet (_, k, raw) { queue.set(k, { raw }); return this },
-        zAdd (_, { score, value }) { queue.get(value).due = score; return this },
+        zAdd (key, { score, value }) {
+          if (history(key)) archive.set(value, score)
+          else queue.get(value).due = score
+          return this
+        },
+        zRemRangeByScore (key, lo, hi) {
+          assert.ok(history(key))
+          for (const [k, v] of archive) if (v <= hi) archive.delete(k)
+          return this
+        },
+        persist () { return this },
         expire () { return this }, hDel (_, k) { queue.delete(k); return this },
         zRem () { return this }, exec () {}
       }
     },
     eval: (script, { keys, arguments: args }) => {
+      if (keys[0].endsWith(':failedList')) {
+        if ((data.get(keys[0]) || '[]') !== args[0]) return 0
+        redis.set(keys[0], args[1]); return 1
+      }
       if (data.get(keys[0]) !== args[0]) return 0
       return script.includes('EXPIRE') ? 1 : Number(data.delete(keys[0]))
     }
@@ -110,7 +130,8 @@ function fixture (t, responses, max = 3) {
       now += minutes * 60000
     }
   }
-  return { app, uid, add, requests, data, calls, logs, queue, poll, advance: minutes => { now += minutes * 60000 } }
+  const incidents = () => readIncidents(app, 'genshin:autoExchange:tasks', 'genshin:autoExchange:taskDue')
+  return { app, uid, add, requests, data, calls, logs, queue, poll, archive, incidents, advance: minutes => { now += minutes * 60000 } }
 }
 
 test('星铁自动兑换实际提交到国服接口，参数与账号一致，B 服和外服不提交', async t => {
@@ -461,7 +482,7 @@ test('诊断和推送不包含原文、兑换码、完整 UID 或 CK；群内不
   assert.match(logs.join(' '), /retcode:-123/)
   assert.doesNotMatch(JSON.stringify([logs, notices]), /100000001|SECRET_CODE|private-marker|fake_first/)
   assert.doesNotMatch(JSON.stringify(await app.getFailedRecords()), /private-marker|fake_first/)
-  app.e = { isMaster: true, isGroup: true, reply: msg => msg }
+  app.e = { isMaster: true, user_id: 12345, isGroup: true, reply: msg => msg }
   assert.match(await app.showFailedList(), /私聊/)
   app.e.isGroup = false
   assert.match(await app.showFailedList(), /SECRET_CODE/)
@@ -489,3 +510,224 @@ for (const [httpStatus, expected] of [[403, 'forbidden'], [500, 'unknown'], [302
     assert.equal(MysApi.refreshCk.mock.callCount(), 0)
   })
 }
+
+const limited = { httpStatus: 429, retryAfter: '900' }
+const owner = (user_id = 12345) => ({ user_id, isMaster: true, isGroup: false, reply: msg => msg })
+
+test('首次 429 即可查询，未提交码只算等待；重启后 3 次提交仍只记一项', async t => {
+  const { app, uid, add, poll, incidents, requests, logs, advance } = fixture(t, [limited])
+  await add(); await add(uid, 'NEXT'); await poll(1, 0)
+  const [first, waiting] = await incidents()
+  assert.equal(first.state, 'retry')
+  assert.equal(first.nextAt, Date.now() + 900000)
+  assert.equal(waiting.state, 'deferred')
+  assert.equal(requests.length, 1)
+  assert.match(incidentTotals([first, waiting])[0], /失败 0 项/)
+  assert.equal(notices.length, 0)
+  const fresh = new autoExchange()
+  fresh.e = owner()
+  const query = await fresh.showFailedList()
+  assert.match(query, /等待重试/); assert.match(query, /兑换提交 HTTP:429/)
+  assert.ok(query.includes(first.id)); assert.match(query, /最早重试/)
+  assert.ok(logs.some(s => s.includes(first.id) && s.includes('提交:1/3')))
+  advance(15); await poll(1, 15); await poll(1, 0)
+  const [row] = await app.getFailedRecords()
+  assert.equal(row.incident.id, first.id); assert.equal(row.incident.count, 3)
+  assert.deepEqual(row.incident.events.map(e => e.attempts), [1, 2, 3])
+  assert.match(await fresh.showFailedList(), /失败 1 项/)
+  assert.equal(notices.length, 1); assert.equal(requests.length, 3)
+})
+
+test('角色预检三次 429，提交一直为零；预检和提交的失败记录分别计数', async t => {
+  const { add, poll, incidents, requests, logs } = fixture(t, [{ retcode: 0 }])
+  globalThis.roleReply = () => limited
+  await add(); await poll(3)
+  const [row] = await incidents()
+  assert.equal(requests.length, 0)
+  assert.equal(row.state, 'stopped')
+  assert.deepEqual(row.events.map(e => [e.phase, e.attempts, e.checks]), [['roles', 0, 1], ['roles', 0, 2], ['roles', 0, 3]])
+  assert.match(logs.join('\n'), /角色预检 HTTP:429.*提交:0\/3.*预检失败:3\/3/)
+})
+
+test('角色预检一次、兑换提交两次均限流仍在等待，同一条记录成功后保留 30 天', async t => {
+  const { add, poll, incidents, requests, advance } = fixture(t, [limited, limited, { retcode: 0 }])
+  const success = roleReply
+  globalThis.roleReply = () => limited
+  await add(); await poll(); globalThis.roleReply = success; await poll(2)
+  const [open] = await incidents()
+  assert.equal(open.state, 'retry'); assert.deepEqual(open.events.map(e => e.phase), ['roles', 'submit', 'submit'])
+  await poll(1, 0)
+  const [closed] = await incidents()
+  assert.equal(closed.id, open.id); assert.equal(closed.state, 'recovered'); assert.equal(closed.finalAttempts, 3)
+  assert.match(incidentTotals([closed])[0], /失败 0 项/)
+  assert.equal(requests.length, 3)
+  advance(30 * 1440 - 1); assert.equal((await incidents()).length, 1)
+  advance(2); assert.equal((await incidents()).length, 0)
+})
+
+test('私聊明细关联全部 QQ，去重、排除非 QQ；群和默认日志不泄露明文，不额外提交', async t => {
+  const { app, uid, add, poll, requests, incidents, logs, calls } = fixture(t, [limited], 1)
+  app.config.autoExchangePushGroup = ['888888']
+  await add(uid, 'PRIVATE_CODE')
+  const original = dbUsers
+  globalThis.dbUsers = () => [...original(), ...['123456789', '123456789', '987654321'].map(id => ({ id, type: 'qq', ltuids: uid })),
+    { id: '222222222', type: 'other', ltuids: uid }, { id: '333333333', type: 'qq', ltuids: '900' }]
+  await poll()
+  globalThis.dbUsers = original
+  const [row] = await incidents()
+  assert.deepEqual(row.qqs, ['123456789', '987654321'])
+  assert.equal(requests.length, 1); assert.equal(calls.length, 2)
+  assert.equal(notices.length, 2)
+  assert.doesNotMatch(notices[0][0], /QQ|UID|429|限流|PRIVATE_CODE/)
+  const output = logs.join('\n')
+  assert.match(output, /12\*\*\*\*89、98\*\*\*\*21/)
+  assert.match(output, /本轮汇总.*失败 1 项.*关联 2 个 QQ/)
+  assert.doesNotMatch(JSON.stringify([logs, notices]), /PRIVATE_CODE|123456789|987654321|100000001|fake_first/)
+  app.e = owner()
+  const detail = await app.showFailedList()
+  assert.match(detail, /123456789、987654321/); assert.match(detail, /PRIVATE_CODE/); assert.ok(detail.includes(row.id))
+  assert.doesNotMatch(detail, /222222222|333333333|fake_first/)
+})
+
+test('同 QQ 跨游戏、同角色多个码：分游戏、按角色和 QQ 分别去重', async t => {
+  const { uid, add, poll, incidents } = fixture(t, [failure], 1)
+  const original = dbUsers
+  globalThis.dbUsers = () => [...original(), { id: '123456789', ltuids: uid }]
+  await add(uid, 'ONE'); await add(uid, 'TWO'); await add(uid, 'THREE', 'gs')
+  await poll(2)
+  const rows = await incidents()
+  const report = privateText(reportPages(rows)[0])
+  assert.match(report, /失败 3 项 · 涉及 2 个角色 · 关联 1 个 QQ/)
+  assert.match(report, /星穹铁道 2 项：服务繁忙 × 2/)
+  assert.match(report, /原神 1 项：服务繁忙 × 1/)
+  assert.equal(new Set(rows.map(r => r.id)).size, 3)
+})
+
+test('终止后失败列表写入异常：任务仍可查，补写不发请求，错误文本也脱敏', async t => {
+  const { app, add, poll, incidents, logs, requests } = fixture(t, [limited], 1)
+  const save = redis.set
+  redis.set = (k, v, opts) => {
+    if (k.endsWith(':failedList')) throw new Error('redis-error:PRIVATE_CODE:123456789')
+    return save(k, v, opts)
+  }
+  await add(); await poll()
+  app.e = owner()
+  assert.match(await app.showFailedList(), /记录待补写/)
+  assert.match(logs.join('\n'), /保存失败记录失败/)
+  assert.doesNotMatch(logs.join('\n'), /PRIVATE_CODE|123456789/)
+  redis.set = save; await poll(3)
+  const rows = await incidents()
+  assert.equal(rows.length, 1); assert.equal(rows[0].pendingWrite, undefined)
+  assert.equal(requests.length, 1); assert.equal(notices.length, 1)
+})
+
+test('归档中断只补写，重复归档只有一条，手动重开保留原失败记录', async t => {
+  const { app, add, poll, incidents, requests, archive } = fixture(t, [failure, { retcode: 0 }], 1)
+  await add(); await poll(); const [first] = await incidents()
+  app.e = owner(); await app.retryFailed()
+  assert.equal((await incidents())[0].state, 'retry')
+  const original = redis.multi
+  redis.multi = () => ({ ...original(), zRemRangeByScore () { throw Error('redacted') } })
+  await poll(); const [pending] = await incidents()
+  assert.equal(pending.state, 'recovered'); assert.equal(pending.pendingWrite, true)
+  redis.multi = original
+  const failed = t.mock.method(app, 'markDone', () => false)
+  await poll(); failed.mock.restore(); await poll(2)
+  const [row] = await incidents()
+  assert.equal(row.id, first.id); assert.equal(row.count, 1)
+  assert.equal(requests.length, 2); assert.equal(archive.size, 1)
+})
+
+test('维护主人授权仅限首个配置 ID，禁止群和次主人；拒绝时不读存储', async t => {
+  const { app } = fixture(t, [])
+  const target = maintenanceTarget({ masterQQ: [12345, 67890], master: { bot1: [67890], bot2: [12345, 67890] } })
+  assert.deepEqual(target, { masterQQ: [12345], master: { bot2: [12345] } })
+  assert.equal(maintenanceTarget({}), null)
+  const access = t.mock.method(redis, 'zRangeByScore')
+  for (const event of [{ ...owner(), isMaster: false }, { ...owner(), group_id: '9' }, owner('67890'), { ...owner(), user_id: null }]) {
+    app.e = event
+    assert.match(await app.showFailedList(), /主人/)
+  }
+  assert.equal(access.mock.callCount(), 0)
+})
+
+test('旧版记录可读，未解决不按 30 天过期，重置后保留 ID，业务冷却不是 HTTP 429', async t => {
+  const { app, data, add, poll, incidents, advance, logs } = fixture(t, [{ retcode: '-2016', message: '冷却中' }], 1)
+  data.set('genshin:autoExchange:failedList', JSON.stringify([{ game: 'gs', uid: '100000002', qq: '123456789', code: 'LEGACY', status: 'busy', message: 'raw-private' }]))
+  await add(); await poll(); advance(35 * 1440)
+  const rows = await incidents(); assert.equal(rows.length, 2)
+  const text = privateText(reportPages(rows)[0]); assert.match(text, /旧版记录/); assert.match(text, /123456789/)
+  assert.match(text, /HTTP:200 retcode:-2016 兑换业务冷却/); assert.doesNotMatch(text, /raw-private/)
+  assert.doesNotMatch(logs.join('\n'), /429|raw-private/)
+  app.e = owner(); await app.resetRetry()
+  assert.equal((await incidents()).find(r => r.game === 'sr').id, rows.find(r => r.game === 'sr').id)
+})
+
+test('异常报告长列表正常分页，旧记录正文不作为 HTML 执行', async t => {
+  const { add, poll, incidents } = fixture(t, [new Error('private-marker')])
+  await add(); await poll()
+  const [row] = await incidents()
+  const pages = reportPages(Array.from({ length: 9 }, (_, i) => ({ ...row, code: `<script>${i}</script>` })))
+  assert.deepEqual(pages.map(p => p.blocks.length), [4, 4, 1])
+  assert.doesNotMatch(reportHtml(pages[0]), /<script>|private-marker/)
+  assert.match(privateText(pages[0]), /网络异常.*提交结果不明/)
+})
+
+test('另一进程同时写入失败列表时保留双方记录，不多提交一次', async t => {
+  const { app, add, poll, requests, data } = fixture(t, [limited], 1)
+  const run = redis.eval
+  let raced = false
+  redis.eval = (script, args) => {
+    const key = args.keys[0]
+    if (key.endsWith(':failedList') && !raced) {
+      raced = true
+      data.set(key, JSON.stringify([{ game: 'gs', code: 'OTHER', uid: '100000002', status: 'busy' }]))
+    }
+    return run(script, args)
+  }
+  await add(); await poll(3)
+  assert.deepEqual((await app.getFailedRecords()).map(row => row.game), ['gs', 'sr'])
+  assert.equal(requests.length, 1)
+})
+
+test('多 QQ 返回顺序变化不阻止原账号；换绑不能改写首次异常快照或自动提交', async t => {
+  const { app, uid, add, poll, incidents, requests } = fixture(t, [limited])
+  await add()
+  const task = await app.getTask('sr', uid, 'TEST')
+  task.qq = '123456789'; await app.saveTask(task)
+  globalThis.dbUsers = () => ['987654321', '123456789'].map(id => ({ id, ltuids: uid }))
+  await poll()
+  const [before] = await incidents()
+  assert.equal(before.state, 'retry'); assert.equal(requests.length, 1)
+  globalThis.dbUsers = () => [{ id: '222222222', ltuids: uid }]
+  await poll(3)
+  const [after] = await incidents()
+  assert.equal(requests.length, 1); assert.deepEqual(after.qqs, before.qqs)
+  assert.equal(after.events.at(-1).status, 'account_mismatch')
+  assert.equal(after.state, 'stopped')
+})
+
+test('冷却键保存失败仍保留原始 429，等待不短于 Retry-After，不打印原始错误', async t => {
+  const { add, poll, incidents, logs, requests } = fixture(t, [limited])
+  const put = redis.set
+  redis.set = (key, val, opts) => {
+    if (key.includes(':accountCooldown:')) throw Error('cookie-private')
+    return put(key, val, opts)
+  }
+  await add(); await poll(1, 0)
+  const [row] = await incidents()
+  assert.equal(row.events[0].http, 429); assert.equal(row.nextAt, Date.now() + 900000)
+  await poll(2, 5); assert.equal(requests.length, 1)
+  assert.doesNotMatch(logs.join('\n'), /cookie-private/)
+})
+
+test('解绑取消在途任务后仍能查到历史；无效码归跳过，不算账号故障', async t => {
+  const { add, poll, uid, incidents, requests } = fixture(t, [limited, { retcode: -2002 }])
+  await add(); await poll()
+  delete accounts.sr[uid]
+  await add('100000002', 'INVALID'); await poll(3)
+  const rows = await incidents()
+  assert.deepEqual(rows.map(r => r.state).sort(), ['cancelled', 'skipped'])
+  assert.match(incidentTotals(rows)[0], /失败 0 项/)
+  assert.equal(requests.length, 2)
+})
