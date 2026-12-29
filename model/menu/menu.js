@@ -70,6 +70,61 @@ function paginate (groups, size) {
   return pages
 }
 
+const searchable = value => value.normalize('NFKC').toLowerCase().replace(/崩坏:星穹铁道|星穹铁道|崩铁/g, '星铁')
+const gamesByPrefix = new Map(Object.values(prefixes).map(([prefix, name]) => [searchable(prefix), name]))
+
+function namedCommands (cmd) {
+  return cmd.split(/\s+\/\s+/).map(example => {
+    const game = gamesByPrefix.get(example[0])
+    if (!game) return ''
+    const rest = example.slice(1)
+    return example[0] === '#' && /^(?:星铁|绝区零|星布|崩三|原神)/.test(rest) ? rest : game + rest
+  }).join(' ')
+}
+
+// 先生成当前身份真正可见的详情页，再从显示文案中搜索。不检索隐藏条目、纯说明的旧指令或状态数据。
+function searchMenu (menu, query, current, role, config, canView, command) {
+  const { cfg, rows, index } = menu
+  const words = searchable(query).split(' ')
+  const matches = text => words.every(word => text.includes(word))
+  const hits = []
+  for (const p of cfg.categories) {
+    if (!canView(p.id)) continue
+    const groups = groupsFor(rows.get(p.id), role, config, cfg.offMode)
+    const pages = paginate(groups, cfg.paginate ? cfg.pageSize : 100)
+    const aliases = [...index].filter(([name, id]) => id === p.id && !/^\d+$/.test(name)).map(([name]) => name)
+    const category = searchable(aliases.join(' '))
+    const local = []
+    for (const [i, page] of pages.entries()) {
+      for (const group of page) {
+        const context = searchable(group.title)
+        for (const row of group.rows) {
+          const cmd = searchable(row.cmd)
+          const text = `${cmd} ${searchable(row.description)} ${namedCommands(cmd)}`
+          const rank = matches(cmd) ? 0 : matches(text) ? 1 : matches(`${text} ${context}`) ? 2 : 3
+          if (rank === 3 && !matches(`${text} ${context} ${category}`)) continue
+          local.push({ row, rank, p, page: i + 1 })
+        }
+      }
+    }
+    // 分类名或别名只作兜底。例如搜「签到」不会顺带列出同一页的体力指令。
+    const direct = local.some(hit => hit.rank < 3)
+    hits.push(...local.filter(hit => !direct || hit.rank < 3))
+  }
+  hits.sort((a, b) => a.rank - b.rank)
+  const grouped = new Map()
+  const start = (current - 1) * cfg.pageSize
+  for (const { row, p, page } of hits.slice(start, start + cfg.pageSize)) {
+    const target = command(p.id, page)
+    if (!grouped.has(target)) grouped.set(target, {
+      title: `${p.title} · ${target}`, rows: [],
+      button: { id: p.id, command: target, title: p.title + (page > 1 ? ` ${page}` : '') }
+    })
+    grouped.get(target).rows.push(row)
+  }
+  return { count: hits.length, total: Math.ceil(hits.length / cfg.pageSize), groups: [...grouped.values()] }
+}
+
 function statusFor (id, config) {
   const status = []
   if (id === '61' || id === '8') {
@@ -88,25 +143,31 @@ export function buildMenu (event, config = {}, menu = original) {
   const role = event.isMaster === true ? 2 : admin ? 1 : 0
   const canView = id => levels.get(id) <= role
   if (!canView('0')) return null
-  const { id, temporary, current, trail } = route
+  const { id, temporary, current, trail, query } = route
   const entry = cfg.primary + temporary
   const error = { error: `没有可查看的分类或页码，请发送 ${entry} 查看当前可用的功能。` }
-  if (!canView(id)) return error
-  const page = byId.get(id)
+  const searching = id === 'search'
+  if (searching && !query) return { error: `请输入 1～32 字的关键词，例如 ${entry}搜索 体力推送。` }
+  if ((!searching && !canView(id)) || !Number.isSafeInteger(current) || current < 1) return error
+  const command = (key, n = 1, from = []) => key === 'search'
+    ? `${entry}搜索 ${query}${n > 1 ? '-' + n : ''}`
+    : entry + [...from, pathPart(key, n)].join('/')
+  const results = searching && searchMenu(menu, query, current, role, config, canView, command)
+  if (searching && !results.count) return { error: `没有找到可查看的指令。请换个关键词，或发送 ${entry} 查看分类。` }
+  const page = searching ? { id, title: '搜索结果', tip: `「${query}」共 ${results.count} 条，发送分组标题中的指令可查看原菜单。` } : byId.get(id)
   const home = page === root
   const theme = themes[temporary] || (cfg.theme === 'inherit' ? (['可莉', 'klee'].includes(config.menuTheme) ? 'klee' : 'sigewinne') : cfg.theme)
-  const command = (key, n = 1, from = []) => entry + [...from, pathPart(key, n)].join('/')
   const link = (p, label = '', cmd = command(p.id)) => ({
-    id: p.id, number: p.id.padStart(2, '0'), title: label || p.title, key: builtins.get(p.id)?.key || p.title,
+    id: p.id, number: p.id === 'search' ? '搜索' : p.id.padStart(2, '0'), title: label || p.title, key: builtins.get(p.id)?.key || p.title,
     caption: p.caption || '', icon: p.icon || '', command: cmd
   })
   const children = key => cfg.categories.filter(p => p.parent === key && canView(p.id))
   const top = children('0')
   const homeSize = cfg.paginate ? cfg.homeSize : 100
   const pages = paginate(groupsFor(rows.get(id), role, config, cfg.offMode), cfg.paginate ? cfg.pageSize : 100)
-  const total = home ? Math.max(1, Math.ceil(top.length / homeSize)) : pages.length
-  if (current < 1 || current > total) return error
-  const groups = home ? [] : pages[current - 1]
+  const total = searching ? results.total : home ? Math.max(1, Math.ceil(top.length / homeSize)) : pages.length
+  if (current > total) return error
+  const groups = searching ? results.groups : home ? [] : pages[current - 1]
   const from = !home && (current > 1 || trail.length) ? [...trail, pathPart(id, current)] : []
   const links = (home ? top.slice((current - 1) * homeSize, current * homeSize) : children(id))
     .map(p => link(p, '', command(p.id, 1, from)))
@@ -115,13 +176,13 @@ export function buildMenu (event, config = {}, menu = original) {
   const related = !home && cfg.showRelated ? shortcuts(cfg.related.filter(r => r.source === id && byId.get(r.target).parent !== id)) : []
   const homePage = Math.floor(top.indexOf(page) / homeSize) + 1
   let parent = null
-  if (!home && cfg.showParent && (page.parent !== '0' || homePage > 1 || !cfg.showHome)) {
+  if (!home && !searching && cfg.showParent && (page.parent !== '0' || homePage > 1 || !cfg.showHome)) {
     const back = trail.length ? entry + trail.join('/') : command(page.parent, Math.max(homePage, 1))
     parent = link(byId.get(page.parent), '', back)
   }
   const prev = current > 1 ? command(id, current - 1, trail) : ''
   const next = current < total ? command(id, current + 1, trail) : ''
-  const buttons = [...links, ...related]
+  const buttons = searching ? groups.map(g => g.button) : [...links, ...related]
   if (prev) buttons.push({ id, title: '上一页', command: prev })
   if (next) buttons.push({ id, title: '下一页', command: next })
   if (parent) buttons.push({ ...parent, title: '上一级' })
@@ -137,9 +198,9 @@ export function buildMenu (event, config = {}, menu = original) {
     brand: cfg.brand, section: cfg.section, homeTitle: cfg.title, subtitle: cfg.subtitle, footer: cfg.footer,
     intro: cfg.intro.replaceAll('#原神菜单', cfg.primary).replaceAll('{主指令}', cfg.primary),
     tip: page.tip || '', note: page.note || '', empty: !home && !links.length && !groups.length && !status.length && !related.length,
-    restricted: ['', '群管理', '主人专用'][levels.get(id)],
+    restricted: ['', '群管理', '主人专用'][levels.get(searching ? '0' : id)],
     prefixes: cfg.showPrefixes ? Object.entries(prefixes).map(([key, [prefix]]) => [prefix, cfg['prefix_' + key]]) : [],
-    saveId: `menu-${id}-${current}-${theme}-${role}${temporary ? '-named' : ''}-${trail.map(s => parseInt(s.split('第')[1]) || 1).join('-')}-${['news', 'announce', 'activity'].map(k => config[k] == null ? 'x' : Number(config[k])).join('')}`
+    saveId: `menu-${id}-${current}-${theme}-${role}${temporary ? '-named' : ''}-${trail.map(s => s.split('-')[1] || 1).join('-')}-${['news', 'announce', 'activity'].map(k => config[k] == null ? 'x' : Number(config[k])).join('')}`
   }
 }
 

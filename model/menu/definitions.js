@@ -11,7 +11,7 @@ export const features = {
 }
 export const prefixes = { gs: ['#', '原神'], sr: ['*', '星铁'], zzz: ['%', '绝区零'], pet: ['，', '星布谷地'], bh3: ['！', '崩三'] }
 export const appearance = {
-  theme: 'inherit', brand: '原神', title: '功能总览', subtitle: '指令手册', intro: '在「#原神菜单」后直接加分类编号',
+  theme: 'inherit', brand: '原神', title: '功能总览', subtitle: '指令手册', intro: '在「#原神菜单」后加编号或「搜索 体力」',
   footer: '原神', section: '功能分类', showExample: true, example: '6', showPrefixes: true, showQuick: true,
   ...Object.fromEntries(Object.entries(prefixes).map(([id, pair]) => ['prefix_' + id, pair[1]]))
 }

@@ -53,7 +53,7 @@ export function menuSchemas () {
   return [
     { component: 'SOFT_GROUP_BEGIN', label: '帮助菜单' },
     section('01 基础设置'),
-    toggle('menu.enabled', '启用帮助菜单', '默认发送 #原神帮助 或 #原神菜单 查看。关闭后所有入口停用。'),
+    toggle('menu.enabled', '启用帮助菜单', '默认发送 #原神菜单 或 #原神帮助。用 #原神菜单搜索 体力 查找可见指令，多个关键词用空格隔开。关闭后所有入口停用。'),
     text('menu.primary', '主指令', 17, '#原神菜单', true), text('menu.help', '帮助指令', 17, '#原神帮助', true),
     { ...text('menu.triggers', '额外触发词', 120, '#小助手 #旅行手册'), bottomHelpMessage: '最多 6 个，用空格或逗号分开。请避开已有命令。' },
     toggle('menu.legacy', '兼容旧入口', '保留原神菜单、原神帮助、原神插件及历史英文入口。'),
@@ -87,7 +87,7 @@ export function menuSchemas () {
     ...pages.map(p => editor('items' + p.id, name(p), rowFields(), '显示在页面留空为本页。移动后仍在本列表编辑，继承来源和目标限制。')),
     section('08 导航与分页 · 图片性能'),
     toggle('menu.showButtons', '发送导航按钮', '仅支持按钮的适配器可用。'), number('menu.buttonColumns', '每行按钮', 1, 4, 3),
-    toggle('menu.paginate', '自动分页'), number('menu.homeSize', '首页每页分类', 4, 12, 8), number('menu.pageSize', '详情每页条目', 4, 12, 8),
+    toggle('menu.paginate', '自动分页', '用「编号-页码」直达，例如 #原神菜单2-2。搜索结果始终按详情每页条目数分页。'), number('menu.homeSize', '首页每页分类', 4, 12, 8), number('menu.pageSize', '详情每页条目', 4, 12, 8),
     toggle('menu.showNumber', '显示当前页码'),
     ...imageSchemas('menu.'),
     section('09 功能状态'),

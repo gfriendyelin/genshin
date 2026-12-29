@@ -25,7 +25,7 @@ test('中文主入口和额外入口连写，关闭旧入口后不拦截其他�
   const cfg = editMenu(base, { primary: '#旅行手册', help: '#旅行帮助', triggers: '#指南', takeHelp: true, legacy: false })
   const show = render(cfg)
   for (const entry of ['#旅行手册', '#旅行帮助', '#指南', '#帮助']) {
-    assert.equal(show(entry + '可莉签到第2页').command, '#旅行手册可莉2第2页')
+    assert.equal(show(entry + '可莉签到第2页').command, '#旅行手册可莉2-2')
     assert.equal(show(entry + ' 账号 设备').id, '11')
   }
   assert.equal(show('#指南统计').id, '21')
@@ -75,14 +75,114 @@ test('权限链同时约束编号、别名、跨页、快捷、示例、移动�
 test('两级翻页返回保留来源页码与主题，不依赖共享聊天历史', () => {
   const show = render(editMenu(base, { homeSize: 4, pageSize: 4, primary: '#导航' }))
   const home = show('#导航可莉第2页')
+  assert.equal(home.command, '#导航可莉0-2')
   assert.equal(show(home.links[0].command).parent.command, home.command)
   const page = show('#导航可莉2第2页')
   const first = show(page.links[0].command)
+  assert.equal(first.command, '#导航可莉2-2/21')
+  assert.deepEqual(show('#导航可莉2第2页/21第二页'), show('#导航可莉2-2/21-2'))
   assert.equal(first.parent.command, page.command)
   assert.equal(show(first.next).parent.command, page.command)
   assert.equal(show('#导航21').parent.command, '#导航2')
   assert.equal(show('#导航可莉2第2页/61', master), null)
   assert.match(show('#导航可莉2第99页').error, /#导航可莉/)
+})
+
+test('编号-页码与旧式页码结果一致，图片、文字和按钮统一使用短命令，不能绕开主人权限', () => {
+  const show = render(base)
+  const first = show('#原神菜单61', master)
+  const second = show('#原神菜单61-2', master)
+  assert.equal(first.next, '#原神菜单61-2')
+  assert.equal(first.buttons.find(b => b.title === '下一页').command, first.next)
+  assert.ok(textMenu(first).includes('下一页　#原神菜单61-2'))
+  assert.equal(second.prev, '#原神菜单61')
+  assert.match(textMenu(second), /#自动兑换限流记录/)
+  for (const suffix of ['61第2页', '61第二页', '自动兑换-2', '061 － 2', '兑换自动兑换第 2 页']) {
+    assert.deepEqual(show('#原神菜单' + suffix, master), second, suffix)
+  }
+  for (const role of [{}, admin]) assert.ok(show(first.next, role).error)
+  for (const suffix of ['61-0', '61-3', '61--2', '61-999999999999999999', '2-2/61-2', '61第十十页']) {
+    assert.ok(show('#原神菜单' + suffix, master).error, suffix)
+  }
+  const custom = render(restoreMenu({ categories: [{ id: '2', aliases: '小组-2' }] }))
+  assert.equal(custom('#原神菜单小组-2').current, 1)
+  assert.equal(custom('#原神菜单小组-2-2').current, 2)
+})
+
+test('搜索按指令、描述、分组、别名和游戏前缀查找；分类精确命中优先', () => {
+  const show = render(base)
+  assert.equal(show('#原神菜单体力').id, '2')
+  assert.equal(show('#原神菜单体力推送').id, 'search')
+  assert.deepEqual(show('#原神菜单搜索体力推送'), show('#原神菜单搜 体力推送'))
+  const power = show('#原神菜单搜索 体力 推送')
+  assert.match(textMenu(power), /#开启体力推送/)
+  assert.doesNotMatch(textMenu(power), /米币查询|#多体力/)
+  assert.match(textMenu(show('#原神菜单搜索 崩铁 兑换')), /\*兑换码使用/)
+  assert.match(textMenu(show('#原神菜单搜索 星铁兑换码')), /\*兑换码使用/)
+  assert.match(textMenu(show('#原神菜单搜索 礼包码')), /可用兑换码/)
+  assert.match(textMenu(show('#原神菜单搜索 常用设备')), /绑定设备帮助/)
+  assert.match(textMenu(show('#原神菜单搜索 本群订阅')), /体力推送/)
+  assert.deepEqual(show('#原神菜单搜索 CK'), show('#原神菜单搜索 ck'))
+  assert.match(textMenu(show('#原神菜单')), /搜索 体力/)
+})
+
+test('搜索翻页、返回首页和每个结果都能定位来源页，保留主题和自定义入口', () => {
+  const show = render(editMenu(base, { primary: '#导航', help: '#手册', triggers: '#小助', pageSize: 4, legacy: false }))
+  const page = show('#小助可莉搜索 兑换', master)
+  assert.equal(page.next, '#导航可莉搜索 兑换-2')
+  assert.equal(show(page.next, master).prev, page.command)
+  assert.equal(show('#手册可莉搜索兑换第二页', master).command, page.next)
+  assert.equal(show('#小助重启'), null)
+  assert.equal(show('#原神菜单搜索 兑换'), null)
+  const seen = []
+  let current = page
+  do {
+    assert.equal(current.theme, 'klee')
+    assert.ok(current.groups.flatMap(group => group.rows).length <= 4)
+    for (const group of current.groups) {
+      const source = show(group.button.command, master)
+      assert.equal(source.theme, 'klee')
+      const commands = source.groups.flatMap(g => g.rows.map(r => r.cmd))
+      for (const row of group.rows) {
+        assert.ok(commands.includes(row.cmd))
+        seen.push(row.cmd)
+      }
+    }
+    for (const button of current.buttons) assert.equal(show(button.command, master).id, button.id)
+    current = current.next && show(current.next, master)
+  } while (current)
+  assert.ok(seen.includes('#自动兑换限流记录'))
+  assert.equal(new Set(seen).size, seen.length)
+})
+
+test('搜索只读取当前可见说明：移出管理页、隐藏、功能开关、纯文字、改名和自定义页', () => {
+  const cfg = restoreMenu({ offMode: 'hide', showButtons: false,
+    categories: [{ id: '1', hidden: true }, { id: '100', title: '我的工具', aliases: '木工' }],
+    items61: [{ id: '61-10', page: '2' }], items2: [{ id: '2-06', hidden: true }, { id: '2-05', removed: true }],
+    customItems: [{ id: 'u1', page: '100', kind: 'text', cmd: '#秘密命令', desc: '小锤子' }, { id: 'u2', page: '100', cmd: '#扳手', desc: '维修工具', scope: access[1] }] })
+  const show = render(cfg)
+  const search = (word, role = {}, flags = {}) => show('#原神菜单搜索 ' + word, role, flags)
+  for (const word of ['#米币查询', '#设置社区签到米币', '绑定设备帮助', '秘密命令', '扳手', '体力推送', '自动兑换']) {
+    assert.ok(search(word).error, word)
+  }
+  assert.ok(search('自动兑换限流记录', admin).error)
+  assert.match(textMenu(search('自动兑换限流记录', master)), /自动兑换限流记录/)
+  assert.match(textMenu(search('体力推送', {}, { Note: true, NoteTask: true })), /开启体力推送/)
+  assert.match(textMenu(search('扳手', admin)), /维修工具/)
+  assert.match(textMenu(search('木工')), /小锤子/)
+  assert.doesNotMatch(JSON.stringify(search('木工')), /扳手|秘密命令/)
+  assert.deepEqual(search('木工').buttons, [])
+  assert.equal(render(editMenu(cfg, { scope: access[2] }))('#原神菜单搜索 木工'), null)
+})
+
+test('搜索的空词、消息码、过长关键词、未命中和越界有安全提示，不回显危险输入', () => {
+  const show = render(base)
+  for (const q of ['', '[CQ:at,qq=all]', 'a'.repeat(33), '.*', 'https://example.org', '不存在的功能', '兑换-0', '体力-99']) {
+    const result = show('#原神菜单搜索 ' + q)
+    assert.ok(result.error, q)
+    assert.doesNotMatch(result.error, /CQ:|example\.org|a{33}/)
+  }
+  assert.equal(show('#原神菜单搜索 体力\n#签到'), null)
 })
 
 test('各页每条说明恰好一次，分组不空且按钮往返有效', () => {

@@ -35,22 +35,52 @@ function locator (index, byId) {
   }
 }
 
-// 只在需要还原详情页上下文时使用「2第2页/21」。没有跨用户的“上一次浏览”全局状态。
-export const pathPart = (id, n) => (id === '0' ? '' : id) + (n > 1 ? `第${n}页` : '')
-function route (input, locate, byId) {
-  const match = input.match(/^((?:[1-9]\d{0,3}(?:第[1-9]\d?页)?\/)+)(.+)$/)
-  const tail = match ? match[2] : input
-  const page = tail.match(/第\s*(\d+)\s*页$/)
-  const id = locate(normalize(page ? tail.slice(0, page.index) : tail))
-  if (!id) return
-  const trail = match ? match[1].slice(0, -1).split('/') : []
+// 首页第一页省略 0；详情、翻页按钮和父级路径统一输出「编号-页码」。
+export const pathPart = (id, n) => n > 1 ? `${id}-${n}` : id === '0' ? '' : id
+const digits = '零一二三四五六七八九'
+function pageNumber (value) {
+  if (/^\d+$/.test(value)) return Number(value)
+  if (value.length === 1 && value !== '十') return digits.indexOf(value)
+  if (!/^[一二三四五六七八九]?十[一二三四五六七八九]?$/.test(value)) return 0
+  const [tens, ones] = value.split('十')
+  return (tens ? digits.indexOf(tens) : 1) * 10 + digits.indexOf(ones)
+}
+
+function splitPage (value) {
+  const match = value.match(/(?:第\s*(\d+|[零一二三四五六七八九十]{1,3})\s*页|[-－]\s*(\d+))$/)
+  return match ? [value.slice(0, match.index).trim(), pageNumber(match[1] || match[2])] : [value, 1]
+}
+
+function route (input, locate, byId, implicit) {
+  // 先保留含短横线的自定义分类名；数字路径始终按分页处理，不能重定向到其他分类。
+  const direct = !/^\d+\s*[-－]\s*\d+$/.test(input) && locate(normalize(input))
+  if (direct) return { id: direct, trail: [], current: 1 }
+  const [tail, current] = splitPage(input)
+  const search = tail.match(/^(?:搜索|搜)\s*(.*)$/)
+  if (search) return searchRoute(search[1], current)
+  const parts = tail.split('/')
+  const id = locate(normalize(parts.pop()))
+  if (!id) {
+    // 只有原神专用入口可省略「搜索」，不占用 #帮助 等公共入口的其他指令。
+    if (implicit && !parts.length && /\p{L}/u.test(tail)) return searchRoute(tail, current)
+    return
+  }
+  const trail = []
   let child = byId.get(id)
-  for (let i = trail.length - 1; i >= 0; i--) {
-    const [parent, n] = trail[i].split('第')
-    if (child?.parent !== parent || (n && parseInt(n) > 40)) return
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const [parent, n] = splitPage(parts[i])
+    if (!/^[1-9]\d{0,3}$/.test(parent) || child?.parent !== parent || n < 1 || n > 40) return
+    trail.unshift(pathPart(parent, n))
     child = byId.get(parent)
   }
-  return { id, trail, current: page ? Number(page[1]) : 1 }
+  return { id, trail, current }
+}
+
+function searchRoute (value, current) {
+  const query = value.normalize('NFKC').trim().replace(/\s+/g, ' ')
+  // 关键词会进入翻页指令，只允许短文本，不能回显链接、消息码和任意控制字符。
+  const valid = /^[\p{L}\p{N} #*%!,&¥_.-]{1,32}$/u.test(query) && /[\p{L}\p{N}]/u.test(query)
+  return { id: 'search', query: valid ? query : '', current, trail: [] }
 }
 
 export function router (cfg, index, byId) {
@@ -69,7 +99,7 @@ export function router (cfg, index, byId) {
   }
   // 在云崽匹配阶段排除与菜单无关的自定义入口；其余交给路径解析器严格判断。
   const names = [...new Set([...index.keys()].flatMap(n => [n, compact(n)]))].map(literal)
-  const starts = `(?=[ \\t]*(?:$|可莉|希格雯|第\\s*\\d|\\d|${names.join('|')}))`
+  const starts = `(?=[ \\t]*(?:$|可莉|希格雯|搜|第\\s*[\\d一二三四五六七八九十]|\\d|${names.join('|')}))`
   const patterns = entries.map(s => literal(s) + (s === '#帮助' ? '(?![ \\t]*菜单[ \\t]*$)' : '') + (legacy.includes(s) ? '' : starts))
   const reg = cfg.enabled ? new RegExp(`^(?:${patterns.join('|')})[^\\r\\n]{0,1024}$`, 'i') : /^(?!)/
   function parse (msg) {
@@ -81,7 +111,7 @@ export function router (cfg, index, byId) {
       const suffix = s.slice(start.length).trim()
       if (start === '#帮助' && suffix === '菜单') continue
       const temporary = suffix.match(/^(可莉|希格雯)/)?.[1] || ''
-      const result = route(suffix.slice(temporary.length).trim(), locate, byId)
+      const result = route(suffix.slice(temporary.length).trim(), locate, byId, legacy.includes(start))
       if (result) return { ...result, temporary }
       if (legacy.includes(start)) miss ??= { temporary }
     }
