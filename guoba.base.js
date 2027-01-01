@@ -8,16 +8,15 @@ import { exchangeLimits, exchangeLimitValue, exchangePolicy } from './model/Auto
 import { readExchange, saveExchange, exchangeRuntime } from './model/AutoExchangeSettings.js'
 import { bbsCount, bbsForumIds, bbsSettings, forumOptions, oldSwitches } from './model/BbsSettings.js'
 
-function exchangeLimitSchemas () {
-  return Object.entries(exchangeLimits).map(([key, { label, help, defaultValue, min, max }]) => {
-    const schema = { field: `config.${key}`, label, bottomHelpMessage: help }
-    if (typeof defaultValue === 'boolean') return { ...schema, component: 'Switch' }
-    const componentProps = { placeholder: String(defaultValue) }
-    if (typeof defaultValue === 'number') {
-      return { ...schema, component: 'InputNumber', required: true, componentProps: { ...componentProps, min, max, precision: 0 } }
-    }
-    return { ...schema, component: 'Input', required: true, componentProps }
-  })
+function exchangeLimitSchema (key) {
+  const { label, help, defaultValue, min, max } = exchangeLimits[key]
+  const schema = { field: `config.${key}`, label, bottomHelpMessage: help }
+  if (typeof defaultValue === 'boolean') return { ...schema, component: 'Switch' }
+  const componentProps = { placeholder: String(defaultValue) }
+  if (typeof defaultValue === 'number') {
+    return { ...schema, component: 'InputNumber', required: true, componentProps: { ...componentProps, min, max, precision: 0 } }
+  }
+  return { ...schema, component: 'Input', required: true, componentProps }
 }
 
 // 不同宿主/适配器保存群列表的位置不同：全局 Bot.gl、Bot.gml，或账号对象 Bot[uin].gl/gml。
@@ -153,157 +152,15 @@ export function supportGuoba() {
           label: '自动兑换码设置'
         },
         {
-          field: 'config.autoExchangeEnable',
-          label: '自动兑换码',
-          bottomHelpMessage: '仅支持原神、星铁、绝区零、星布谷地的国服绑定角色，跳过 B 服。首次检测只记录已有兑换码。后续检测新码、新绑定和失败重试。限流时遵守服务端冷却时间。',
-          component: 'Switch',
-        },
-        {
-          field: 'config.autoExchangeMorning',
-          label: '上午检测时间',
-          bottomHelpMessage: '第一个码源检测时段，格式 HH:mm，默认 10:30。时区固定为北京时间（Asia/Shanghai），不依赖服务器系统时区；每天仅在该时段请求一次码源，重启后不会补做已错过的时段。三个时段必须各不相同。',
-          component: 'Input',
-          required: true,
-          componentProps: {
-            placeholder: '10:30',
-          },
-        },
-        {
-          field: 'config.autoExchangeAfternoon',
-          label: '下午检测时间',
-          bottomHelpMessage: '第二个码源检测时段，格式 HH:mm，默认 14:30。时区固定为北京时间（Asia/Shanghai），每天仅在该时段请求一次码源。',
-          component: 'Input',
-          required: true,
-          componentProps: {
-            placeholder: '14:30',
-          },
-        },
-        {
-          field: 'config.autoExchangeEvening',
-          label: '晚间检测时间',
-          bottomHelpMessage: '第三个码源检测时段，格式 HH:mm，默认 22:30。时区固定为北京时间（Asia/Shanghai），每天仅在该时段请求一次码源。',
-          component: 'Input',
-          required: true,
-          componentProps: {
-            placeholder: '22:30',
-          },
-        },
-        {
-          field: 'config.autoExchangeMaxAttempts',
-          label: '最大提交次数',
-          bottomHelpMessage: '同一游戏、UID 和兑换码的总提交次数，包含首次和登录刷新后的提交。默认 3 次。只读预检失败另按相同上限计数。完成验证或解决 403 后，首位维护主人可私聊 #重试自动兑换失败 批量重试。结果不明或提交中断的任务不重投。',
-          component: 'InputNumber',
-          required: true,
-          componentProps: {
-            min: 1,
-            max: 10,
-            placeholder: '3',
-          },
-        },
-        {
-          field: 'config.autoExchangeRetryIntervals',
-          label: '重试间隔（分钟）',
-          bottomHelpMessage: '单项任务的重试间隔，默认 5,10；超出列表沿用最后一项。不能缩短限流退避或服务端要求的冷却。',
-          component: 'Input',
-          required: true,
-          componentProps: {
-            placeholder: '5,10',
-          },
-        },
-        {
-          field: 'config.autoExchangeVerifyRole',
-          label: '兑换前核实角色',
-          bottomHelpMessage: '默认开启。向官方查询绑定角色，核对游戏、区服与 UID。关闭后仍核对本地绑定，登录续期后仍强制在线核实。不生成或更换设备。',
-          component: 'Switch',
-        },
-        {
-          field: 'config.autoExchangeRefreshCk',
-          label: '登录失效自动刷新',
-          bottomHelpMessage: '仅明确未登录时，调用已有登录续期服务，每条任务最多一次。不会自动处理安全验证。',
-          component: 'Switch',
-        },
-        {
-          field: 'config.autoExchangeNotifyFailure',
-          label: '全部失败时通知',
-          bottomHelpMessage: '默认开启。关闭后，本批最终结果全部失败时不推送批次汇总，仍保留失败记录。限流与熔断提醒单独设置。',
-          component: 'Switch',
-        },
-        {
-          field: 'config.autoExchangeDebug',
-          label: '普通任务调试日志（脱敏）',
-          bottomHelpMessage: '默认关闭。额外记录普通任务的游戏、脱敏 UID、阶段、状态码、分类及次数；与详细限流诊断分开设置。',
-          component: 'Switch',
-        },
-        {
-          field: 'config.autoExchangeAllowUnverified',
-          label: '允许未验证兑换码',
-          bottomHelpMessage: '是否允许自动兑换码源中标记为未验证的码；默认开启以保持原有行为。关闭后会跳过这些码，注意星布谷地来源目前全部标记为未验证。',
-          component: 'Switch',
-        },
-        {
-          field: 'config.autoExchangeDetectTime',
-          label: '旧检测cron（已废弃）',
-          bottomHelpMessage: '旧版每5分钟检测配置已废弃，不再用于实际调度，仅为兼容旧数据保留；实际检测时段请使用上方的三个检测时间配置，无需修改此项。',
-          component: 'Input',
-          componentProps: {
-            placeholder: '已废弃，无需修改',
-          },
-        },
-        {
-          field: 'config.autoExchangeInterval',
-          label: '单码兑换间隔',
-          bottomHelpMessage: '同一米游社账号跨游戏串行，提交间隔不少于 6000 毫秒。旧设置小于该值时仍按 6000 执行。',
-          component: 'InputNumber',
-          required: true,
-          componentProps: {
-            min: 6000,
-            placeholder: '请输入毫秒数（最低6000）',
-          },
-        },
-        {
-          field: 'config.autoExchangeConcurrency',
-          label: '账号并发数',
-          bottomHelpMessage: '同时处理的账号数（1–8，默认 3）。同账号或同一游戏仍串行提交，跨账号也遵守游戏间隔。',
-          component: 'InputNumber',
-          required: true,
-          componentProps: {
-            min: 1,
-            max: 8,
-            placeholder: '请输入1-8',
-          },
-        },
-        {
-          field: 'config.autoExchangePushGroup',
-          label: '兑换结果推送群',
-          bottomHelpMessage: '群聊仅发各游戏统计。失败明细单独私聊主人，UID 脱敏。留空则仅私聊主人一条汇总。',
-          component: 'Select',
-          componentProps: {
-            allowAdd: true,
-            allowDel: true,
-            mode: 'multiple',
-            options: groupList
-          }
-        },
-        {
-          component: 'SOFT_GROUP_BEGIN',
-          label: '自动兑换 · 星铁与限流保护'
-        },
-        ...exchangeLimitSchemas(),
-        {
-          component: 'SOFT_GROUP_BEGIN',
-          label: '自动兑换 · 生效设置（V2.4 独立配置）'
-        },
-        {
           field: 'autoExchange.enabled',
-          label: '自动兑换码（生效开关）',
-          bottomHelpMessage: '本项写入 config/autoExchange.yaml，是 V2.4 实际读取的开关。上方的「自动兑换码」为旧版字段，' +
-            'V2.4 已不再读取，修改它不会生效。也可直接发送 #开启自动兑换 / #关闭自动兑换。',
+          label: '自动兑换总开关',
+          bottomHelpMessage: '仅限国服，跳过 B 服。首次检测只记录已有兑换码。也可发送 #开启自动兑换 或 #关闭自动兑换。',
           component: 'Switch'
         },
         {
           field: 'autoExchange.games',
           label: '参与游戏',
-          bottomHelpMessage: '取消勾选只暂停该游戏的自动提交，已入队任务保留到重新勾选。',
+          bottomHelpMessage: '只检测和提交选中的游戏。取消勾选后保留该游戏的待处理任务。',
           component: 'Select',
           componentProps: {
             mode: 'multiple',
@@ -318,9 +175,8 @@ export function supportGuoba() {
         },
         {
           field: 'autoExchange.times',
-          label: '检测时段（HH:mm，逗号分隔）',
-          bottomHelpMessage: '固定北京时间。格式 HH:mm，多个时段用逗号分隔且必须各不相同，例如 10:07,14:23,22:41。' +
-            '错开整点可降低码源发布瞬间撞上服务端全局限流的概率。',
+          label: '检测时段（北京时间）',
+          bottomHelpMessage: '每天按设定时间检测新码。使用 24 小时制，多个时间用英文逗号分隔，例如 10:30,14:30,22:30。',
           component: 'Input',
           required: true,
           componentProps: { placeholder: '10:30,14:30,22:30' }
@@ -328,23 +184,92 @@ export function supportGuoba() {
         {
           field: 'autoExchange.intervalSeconds',
           label: '单码兑换间隔（秒）',
-          bottomHelpMessage: '同一米游社账号跨游戏串行提交的间隔，最低 6 秒。调大可降低 HTTP 429 概率，' +
-            '但队列过长可能导致兑换码在处理完之前过期。',
+          bottomHelpMessage: '同一账号跨游戏依次提交，间隔至少 6 秒。星铁取此项和下方专用间隔中较长的值。',
           component: 'InputNumber',
           required: true,
           componentProps: { min: 6, precision: 0, placeholder: '6' }
         },
+        // 星铁是否参与由上方的游戏多选决定，旧版单独开关只做配置兼容。
+        exchangeLimitSchema('autoExchangeSrInterval'),
+        { component: 'Divider', label: '兑换与重试' },
         {
-          component: 'SOFT_GROUP_BEGIN',
-          label: '自动兑换 · 无绑定设备'
+          field: 'config.autoExchangeMaxAttempts',
+          label: '最大提交次数',
+          bottomHelpMessage: '同一角色每个码默认最多提交 3 次，含首次提交。完成验证或解决 403 后，首位维护主人可私聊 #重试自动兑换失败 批量重试。结果不明或提交中断的任务不重投。',
+          component: 'InputNumber',
+          required: true,
+          componentProps: { min: 1, max: 10, precision: 0, placeholder: '3' }
+        },
+        {
+          field: 'config.autoExchangeRetryIntervals',
+          label: '重试间隔（分钟）',
+          bottomHelpMessage: '默认先等 5 分钟，再等 10 分钟。超出列表后沿用最后一项。限流冷却仍然生效。',
+          component: 'Input',
+          required: true,
+          componentProps: { placeholder: '5,10' }
+        },
+        {
+          field: 'config.autoExchangeConcurrency',
+          label: '账号并发数',
+          bottomHelpMessage: '同时处理的账号数，默认 3 个。同一账号或同一游戏仍依次提交。',
+          component: 'InputNumber',
+          required: true,
+          componentProps: { min: 1, max: 8, precision: 0, placeholder: '3' }
+        },
+        {
+          field: 'config.autoExchangeAllowUnverified',
+          label: '允许未验证兑换码',
+          bottomHelpMessage: '关闭后会跳过码源标为未验证的码，包括目前的星布谷地兑换码。',
+          component: 'Switch'
+        },
+        {
+          field: 'config.autoExchangeVerifyRole',
+          label: '兑换前核实角色',
+          bottomHelpMessage: '向官方核对游戏、区服和 UID。关闭后仍核对本地绑定，登录续期后仍会在线核实。',
+          component: 'Switch'
+        },
+        {
+          field: 'config.autoExchangeRefreshCk',
+          label: '登录失效自动刷新',
+          bottomHelpMessage: '仅在确认登录失效时尝试续期，每条任务最多一次。安全验证需由本人完成。',
+          component: 'Switch'
         },
         {
           field: 'autoExchange.deviceGenerate',
           label: '无绑定时生成随机设备',
-          bottomHelpMessage: '默认关闭。账号没有设备绑定时，生成一套随机机型并向官方申请 device_fp，随兑换请求发出。' +
-            '不能消除 HTTP 429：设备指纹属风控评分层，429 属频率配额层，两层独立。' +
-            '生成物只服务自动兑换，不写入设备绑定键，不影响签到与登录；首次生成后固化 90 天，不会每次兑换更换。' +
-            '已有绑定、资料不完整或冲突时不生成。',
+          bottomHelpMessage: '默认关闭。仅在账号无设备绑定时用于自动兑换，首次生成后保留 90 天。不改动真实绑定、签到或登录，也不能消除限流。',
+          component: 'Switch'
+        },
+        { component: 'Divider', label: '限流保护' },
+        exchangeLimitSchema('autoExchangeServiceCooldown'),
+        exchangeLimitSchema('autoExchangeBackoffMinutes'),
+        exchangeLimitSchema('autoExchangeBreakerThreshold'),
+        exchangeLimitSchema('autoExchangeProbe'),
+        { component: 'Divider', label: '通知与日志' },
+        {
+          field: 'config.autoExchangePushGroup',
+          label: '兑换结果推送群',
+          bottomHelpMessage: '群里只发统计，失败详情私聊维护主人。留空时只发私聊。',
+          component: 'Select',
+          componentProps: {
+            allowAdd: true,
+            allowDel: true,
+            mode: 'multiple',
+            options: groupList
+          }
+        },
+        {
+          field: 'config.autoExchangeNotifyFailure',
+          label: '全部失败时通知',
+          bottomHelpMessage: '关闭后，整批兑换均失败时不推送汇总，仍保留失败记录。限流提醒单独设置。',
+          component: 'Switch'
+        },
+        exchangeLimitSchema('autoExchangeLimitNotify'),
+        exchangeLimitSchema('autoExchangeDiagnostics'),
+        {
+          field: 'config.autoExchangeDebug',
+          label: '普通任务调试日志（脱敏）',
+          bottomHelpMessage: '默认关闭。记录游戏、脱敏 UID、任务阶段、状态码、分类和次数。',
           component: 'Switch'
         },
         {
@@ -860,6 +785,7 @@ export function supportGuoba() {
       // 获取配置数据方法（用于前端填充显示数据）
       getConfigData() {
         const config = getGenshinConfig()
+        const exchange = readExchange()
         Object.assign(config, exchangePolicy(config))
         return {
           api: Cfg.getConfig('api'),
@@ -868,12 +794,13 @@ export function supportGuoba() {
             autoExchangeVerifyRole: true, autoExchangeRefreshCk: true,
             autoExchangeNotifyFailure: true, autoExchangeDebug: false,
             autoExchangeMaxAttempts: 3, autoExchangeRetryIntervals: '5,10',
+            autoExchangeAllowUnverified: true, autoExchangeConcurrency: 3, autoExchangePushGroup: [],
             ...config,
             ...bbsSettings(config),
             autoExchangeInterval: Math.max(6000, Number(config.autoExchangeInterval) || 6000)
           },
-          // 自动兑换独立配置。面板只展示开关，调度字段由指令与本文件维护。
-          autoExchange: { ...readExchange(), deviceGenerate: exchangeRuntime().autoExchangeDeviceGenerate },
+          // 检测时段在输入框里显示为文本，保存时由 saveExchange 转回数组。
+          autoExchange: { ...exchange, times: exchange.times.join(','), deviceGenerate: exchangeRuntime().autoExchangeDeviceGenerate },
           menu: menuStore.form(),
           banuid: Cfg.getConfig('banuid')
         }
