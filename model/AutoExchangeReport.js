@@ -68,20 +68,27 @@ export function traceRound (items) {
 export function safeDigest (rows) {
   return [...incidentTotals(rows), ...rows.slice(0, 12).map(row =>
     `${row.id} ${gameName(row.game)} UID:${maskUid(row.uid)} ${statusLine(latest(row))} ${tries(latest(row))}`),
-  '完整维护信息请主人私聊 #自动兑换失败列表。'].join('\n')
+  '仅首位维护主人可私聊发送 #自动兑换失败列表 查看完整记录。'].join('\n')
 }
 
 function block (row, size, failed) {
   const e = latest(row)
   const qqs = row.qqs.join('、') || '绑定信息异常或未核实'
-  const lines = [`${gameName(row.game)} · UID ${row.uid} · 同角色 ${size} 项 / 失败 ${failed} 项`,
+  const uid = row.qqs.length ? row.uid : maskUid(row.uid)
+  const lines = [`${gameName(row.game)} · UID ${uid} · 同角色 ${size} 项 / 失败 ${failed} 项`,
     `绑定 QQ：${qqs}`, `${row.id} · ${states[row.state]}${row.pendingWrite ? ' · 记录待补写' : ''}`,
     `兑换码：${row.code}`, statusLine(e), `${tries(e)} · 累计异常 ${row.count} 次${retryTime(row)}`]
+  const devices = { paired: '已配对', incomplete: '资料不完整', absent: '未绑定', generated: '已生成', changed: '绑定已变化', invalid: '资料冲突或无效' }
+  if (Object.hasOwn(devices, e.deviceState)) {
+    const request = e.deviceAttached == null ? '未提交' : e.deviceAttached ? '已附带' : '未附带'
+    lines.push(`设备：${devices[e.deviceState]} · 请求设备字段：${request}`)
+  }
+  if (Number.isSafeInteger(e.elapsed)) lines.push(`请求耗时：${e.elapsed} 毫秒`)
   if (row.firstAt) lines.push(`首次 ${when(row.firstAt)} · 最近 ${when(e.at)}`)
   if (row.closedAt) lines.push(`${when(row.closedAt)} · ${STATUS_TEXT[row.resolution] || states[row.state]} · 最终提交 ${row.finalAttempts ?? e.attempts} 次`)
   if (row.reopenedAt && row.reopenedAt >= e.at && row.state === 'retry') lines.push('已重新排队，以上为重开前的记录。')
   if (row.events.length > 1) lines.push(`最近经过：${row.events.slice(-4).map(v => `${phases[v.phase]} ${v.http === 429 ? '429' : reason(v)}`).join(' → ')}`)
-  if (row.state === 'verify') lines.push('请先逐项核对游戏内邮件。“已核对”会重开所有失败任务。')
+  if (row.state === 'verify') lines.push('请核对游戏内邮件。结果不明的任务不重复提交。')
   if (row.state === 'stopped' && e.status === 'rate_limited') lines.push('建议：等待冷却结束，核对是否有其他兑换任务同时运行。')
   return lines
 }

@@ -11,6 +11,9 @@ export const localTime = ms => Number.isSafeInteger(ms) && ms > 0 && ms <= 86400
 export const gameAlias = { 原神: 'gs', 星铁: 'sr', 崩铁: 'sr', 绝区零: 'zzz', 星布: 'pet', 星布谷地: 'pet' }
 const shortName = { gs: '原神', sr: '崩铁', zzz: '绝区零', pet: '星布谷地' }
 
+// 参与游戏由面板多选决定。旧配置没有该字段时视为全部参与，行为与旧版一致。
+const selectedGames = config => Array.isArray(config?.autoExchangeGames) ? config.autoExchangeGames : Object.keys(games)
+
 // 每个游戏一个小快照。* 表示全游戏暂停，其他键为原有账号摘要。
 // 始终同时检查两种范围，改配置/重启不能绕过已生效的保护。
 export async function readService (game) {
@@ -77,7 +80,7 @@ export async function controlService (app, game, pause) {
 
 export async function serviceStatus (game, config, state, pending) {
   const parts = []
-  if (game === 'sr' && !exchangePolicy(config).autoExchangeSrEnable) parts.push('锅巴已关闭星铁提交')
+  if (!selectedGames(config).includes(game)) parts.push('锅巴未勾选')
   if (await redis.get(pauseKey(game))) parts.push('主人暂停')
   if (state.inFlight) parts.push(await redis.get(lockKey(game)) ? '提交中' : '提交中断，核对后手动恢复')
   const shared = state.scopes['*']
@@ -124,7 +127,8 @@ export class ExchangeGuard {
   async run (game, account, paceKey, sleep, work) {
     const previous = this.tails.get(game) || Promise.resolve()
     const next = previous.then(async () => {
-      if (game === 'sr' && !this.policy.autoExchangeSrEnable) return
+      // 面板取消勾选后本轮不再提交该游戏，已入队的任务保留到重新勾选。
+      if (!selectedGames(this.app.config).includes(game)) return
       const key = lockKey(game)
       const token = await this.app.acquireLock(key)
       if (!token) return
@@ -153,14 +157,27 @@ export class ExchangeGuard {
     await redis.set(paceKey, String(now + this.baseInterval), { PX: this.baseInterval })
     state.inFlight = now
     state.next = now + interval
-    if (!await save(game, token, state, 'start')) return false
-    // Redis 往返可能较慢，间隔按真正交给客户端的时刻开始，而非占位时刻。
-    state.inFlight = Date.now()
-    state.next = state.inFlight + interval
-    return true
+    return Boolean(await save(game, token, state, 'start'))
   }
 
-  async finish ({ game, state, token, account, limit }, result, role) {
+  async stillAllowed ({ game, token }) {
+    return await this.app.renewLock(lockKey(game), token) && !await redis.get(pauseKey(game))
+  }
+
+  // 提交间隔按实际交给客户端的时刻计算，不让占位和设备复核消耗间隔。
+  markSubmitted ({ state }) {
+    const interval = state.next - state.inFlight
+    state.inFlight = Date.now()
+    state.next = state.inFlight + interval
+  }
+
+  // 只用于已成功写占位、尚未发出 HTTP 的任务。保留现有间隔、冷却和熔断状态。
+  async cancel ({ game, state, token }) {
+    delete state.inFlight
+    if (!await save(game, token, state, 'cancel')) throw Error('租约失效')
+  }
+
+  async finish ({ game, state, token, account, limit, paceKey }, result, role) {
     const now = Date.now()
     const policy = this.policy
     const round = (this.round.get(game) || 0) + 1
@@ -206,6 +223,8 @@ export class ExchangeGuard {
       }
     }
     try {
+      const remaining = start + this.baseInterval - Date.now()
+      if (remaining > 0) await redis.set(paceKey, String(start + this.baseInterval), { PX: remaining })
       if (!await save(game, token, state, 'finish')) throw Error('租约失效')
     } catch {
       // 保留提交占位，继续让调用方记录实际 HTTP 结果，不能改写成网络错误或重投。

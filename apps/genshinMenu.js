@@ -1,6 +1,7 @@
 import plugin from '../../../lib/plugins/plugin.js'
 import Cfg from '../model/Cfg.js'
 import { getGenshinConfig } from '../model/GenshinExtras.js'
+import { readExchange } from '../model/AutoExchangeSettings.js'
 import { buildMenu, groupFlags, textMenu } from '../model/menu/menu.js'
 import { menuStore } from '../model/menu/store.js'
 import { createMenuImages, imageMessage, sentOK } from '../model/menuImages.js'
@@ -23,6 +24,16 @@ export class GenshinMenu extends plugin {
     let menu = menuStore.active()
     if (!menu.parse(String(e.msg || ''))) return false
     const config = { ...getGenshinConfig() }
+    // 管理页和自定义条目的开关标记都以自动兑换指令实际读写的独立配置为准。
+    try {
+      const { enabled, times } = readExchange()
+      config.autoExchangeEnable = enabled
+      config.autoExchangeTimes = times
+    } catch (err) {
+      config.autoExchangeEnable = null
+      config.autoExchangeTimes = null
+      globalThis.logger?.warn?.('[原神菜单] 自动兑换配置读取失败：' + err.name)
+    }
     if (e.isGroup && menu.cfg.offMode !== 'show' && [...menu.rows.values()].some(rows => rows.some(r => ['news', 'announce', 'activity'].includes(r.feature)))) {
       try {
         const { default: gsCfg } = await import('../model/gsCfg.js')

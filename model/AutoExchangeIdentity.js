@@ -45,25 +45,3 @@ export function matchesRole (roles, { game, uid }) {
   const { biz, region } = games[game]
   return roles.filter(role => String(role?.game_uid) === String(uid) && role.region === region && role.game_biz === biz).length === 1
 }
-
-// 两套绑定按整组读取，不拼接来源不同的 ID 和指纹。手动绑定优先于历史数据库设备。
-// 网页接口不要求生成手机资料；只有星布的独立 POST 接口可复用已配对的绑定。
-export async function readBoundDevice ({ ltuid, device_id: saved }) {
-  for (const [prefix, names] of [
-    [`genshin:device_fp:${ltuid}:`, ['id', 'bind', 'fp', 'fp_device']],
-    [`ZZZ:DEVICE_FP:${ltuid}:`, ['ID', 'BIND', 'FP', 'FP_DEVICE']]
-  ]) {
-    const [id, raw, fp, owner] = await Promise.all(names.map(name => redis.get(prefix + name)))
-    if (!id && !raw) continue // 旧版自动生成的孤立缓存不是手动绑定
-    let profile
-    try { profile = raw ? JSON.parse(raw) : {} } catch { return null }
-    if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return null
-    const fromProfile = profile.device_id || profile.deviceId
-    const device = id || fromProfile || saved
-    if ((id && fromProfile && id !== fromProfile) || (fp && owner && owner !== device)) return null
-    if (!device || !fp || !owner) return { incomplete: true }
-    if (![device, fp].every(value => typeof value === 'string' && /^[\w.-]{1,128}$/.test(value))) return null
-    return { id: device, fp }
-  }
-  return {}
-}

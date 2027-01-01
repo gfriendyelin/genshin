@@ -5,6 +5,7 @@ import { menuStore } from './model/menu/store.js'
 import { MenuError } from './model/menu/settings.js'
 import _ from 'lodash'
 import { exchangeLimits, exchangeLimitValue, exchangePolicy } from './model/AutoExchangePolicy.js'
+import { readExchange, saveExchange, exchangeRuntime } from './model/AutoExchangeSettings.js'
 import { bbsCount, bbsForumIds, bbsSettings, forumOptions, oldSwitches } from './model/BbsSettings.js'
 
 function exchangeLimitSchemas () {
@@ -190,7 +191,7 @@ export function supportGuoba() {
         {
           field: 'config.autoExchangeMaxAttempts',
           label: '最大提交次数',
-          bottomHelpMessage: '同一游戏、UID 和兑换码的总提交次数，包含首次和登录刷新后的提交。默认 3 次。只读预检失败另按相同上限计数。结果不明或要求验证时停止，需核实后手动重试。',
+          bottomHelpMessage: '同一游戏、UID 和兑换码的总提交次数，包含首次和登录刷新后的提交。默认 3 次。只读预检失败另按相同上限计数。完成验证或解决 403 后，首位维护主人可私聊 #重试自动兑换失败 批量重试。结果不明或提交中断的任务不重投。',
           component: 'InputNumber',
           required: true,
           componentProps: {
@@ -288,6 +289,64 @@ export function supportGuoba() {
           label: '自动兑换 · 星铁与限流保护'
         },
         ...exchangeLimitSchemas(),
+        {
+          component: 'SOFT_GROUP_BEGIN',
+          label: '自动兑换 · 生效设置（V2.4 独立配置）'
+        },
+        {
+          field: 'autoExchange.enabled',
+          label: '自动兑换码（生效开关）',
+          bottomHelpMessage: '本项写入 config/autoExchange.yaml，是 V2.4 实际读取的开关。上方的「自动兑换码」为旧版字段，' +
+            'V2.4 已不再读取，修改它不会生效。也可直接发送 #开启自动兑换 / #关闭自动兑换。',
+          component: 'Switch'
+        },
+        {
+          field: 'autoExchange.games',
+          label: '参与游戏',
+          bottomHelpMessage: '取消勾选只暂停该游戏的自动提交，已入队任务保留到重新勾选。',
+          component: 'Select',
+          componentProps: {
+            mode: 'multiple',
+            allowClear: true,
+            options: [
+              { label: '原神', value: 'gs' },
+              { label: '崩坏：星穹铁道', value: 'sr' },
+              { label: '绝区零', value: 'zzz' },
+              { label: '星布谷地', value: 'pet' }
+            ]
+          }
+        },
+        {
+          field: 'autoExchange.times',
+          label: '检测时段（HH:mm，逗号分隔）',
+          bottomHelpMessage: '固定北京时间。格式 HH:mm，多个时段用逗号分隔且必须各不相同，例如 10:07,14:23,22:41。' +
+            '错开整点可降低码源发布瞬间撞上服务端全局限流的概率。',
+          component: 'Input',
+          required: true,
+          componentProps: { placeholder: '10:30,14:30,22:30' }
+        },
+        {
+          field: 'autoExchange.intervalSeconds',
+          label: '单码兑换间隔（秒）',
+          bottomHelpMessage: '同一米游社账号跨游戏串行提交的间隔，最低 6 秒。调大可降低 HTTP 429 概率，' +
+            '但队列过长可能导致兑换码在处理完之前过期。',
+          component: 'InputNumber',
+          required: true,
+          componentProps: { min: 6, precision: 0, placeholder: '6' }
+        },
+        {
+          component: 'SOFT_GROUP_BEGIN',
+          label: '自动兑换 · 无绑定设备'
+        },
+        {
+          field: 'autoExchange.deviceGenerate',
+          label: '无绑定时生成随机设备',
+          bottomHelpMessage: '默认关闭。账号没有设备绑定时，生成一套随机机型并向官方申请 device_fp，随兑换请求发出。' +
+            '不能消除 HTTP 429：设备指纹属风控评分层，429 属频率配额层，两层独立。' +
+            '生成物只服务自动兑换，不写入设备绑定键，不影响签到与登录；首次生成后固化 90 天，不会每次兑换更换。' +
+            '已有绑定、资料不完整或冲突时不生成。',
+          component: 'Switch'
+        },
         {
           component: 'SOFT_GROUP_BEGIN',
           label: 'api设置'
@@ -813,6 +872,8 @@ export function supportGuoba() {
             ...bbsSettings(config),
             autoExchangeInterval: Math.max(6000, Number(config.autoExchangeInterval) || 6000)
           },
+          // 自动兑换独立配置。面板只展示开关，调度字段由指令与本文件维护。
+          autoExchange: { ...readExchange(), deviceGenerate: exchangeRuntime().autoExchangeDeviceGenerate },
           menu: menuStore.form(),
           banuid: Cfg.getConfig('banuid')
         }
@@ -822,9 +883,12 @@ export function supportGuoba() {
         // 锅巴通常提交平铺键；同时兼容按配置组提交的前端。先校验菜单，再更新现有配置。
         const menu = Object.create(null)
         const fields = new Map()
+        // 自动兑换走独立存储，不能落到 config 组，否则会写进 genshinExtra.yaml。
+        const exchange = Object.create(null)
         function collect (group, key, value) {
           if (!key || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(key) || ['prototype', 'constructor'].includes(key)) return
           if (group === 'menu') menu[key] = value
+          else if (group === 'autoExchange') exchange[key] = value
           else if (['config', 'api', 'white', 'banuid'].includes(group)) fields.set(group + '.' + key, value)
         }
         for (const [name, value] of Object.entries(data)) {
@@ -861,6 +925,8 @@ export function supportGuoba() {
           console.error('[genshin菜单] 保存失败', err)
           return Result.error('帮助菜单保存失败，请检查配置目录权限和剩余空间。')
         }
+        // 自动兑换独立配置单独落盘，未提交的字段沿用当前值。
+        // 放在上游各组之后：自动兑换保存失败不得阻断 config / api / white / banuid 的保存。
         for (const [key, value] of fields) {
           const [group, field] = key.split('.')
           if (group === 'config' && saveExtra(field, value)) continue
@@ -870,6 +936,13 @@ export function supportGuoba() {
           else if (_.isEqual(config[field], value)) continue
           config[field] = value
           Cfg.setConfig(group, config)
+        }
+        if (Object.keys(exchange).length) {
+          try {
+            saveExchange({ ...readExchange(), ...exchange })
+          } catch (err) {
+            return Result.error(`自动兑换配置保存失败：${err.message}`)
+          }
         }
         return Result.ok({}, '保存成功~')
       },

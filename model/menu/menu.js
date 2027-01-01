@@ -128,8 +128,12 @@ function searchMenu (menu, query, current, role, config, canView, command) {
 function statusFor (id, config) {
   const status = []
   if (id === '61' || id === '8') {
-    const slots = [config.autoExchangeMorning || '10:30', config.autoExchangeAfternoon || '14:30', config.autoExchangeEvening || '22:30']
-    status.push('自动兑换' + (config.autoExchangeEnable ? '已开启' : '已关闭'), '北京时间 ' + slots.join(' / '))
+    if (config.autoExchangeEnable == null) status.push('自动兑换状态暂不可用')
+    else {
+      status.push(config.autoExchangeEnable ? '自动兑换已开启' : '自动兑换已关闭')
+      const slots = config.autoExchangeTimes
+      if (Array.isArray(slots) && slots.length) status.push('北京时间 ' + slots.join(' / '))
+    }
   }
   if (id === '8') status.push('游戏签到' + (config.AutoSign ? '已开启' : '已关闭'), '社区签到' + (config.AutobbsSign ? '已开启' : '已关闭'))
   return status

@@ -39,6 +39,9 @@ function snapshot (task, info, at) {
   }
 }
 
+// 设备状态只保存固定枚举，不保存 device_id、指纹或机型原值。
+const deviceStates = { paired: '已配对', incomplete: '资料不完整', absent: '未绑定', generated: '已生成', changed: '绑定已变化', invalid: '资料冲突或无效' }
+
 // 只允许固定枚举、数值和绑定快照入库，不能保存响应体、异常对象、请求 URL 或 CK。
 export function recordFailure (task, info, result, phase, max, state) {
   const at = Date.now()
@@ -48,6 +51,10 @@ export function recordFailure (task, info, result, phase, max, state) {
     http: number(result.http), retcode: number(result.retcode), issue: known(issues, result.issue),
     attempts: counter(task.attempts), checks: counter(task.checks), max, state
   }
+  // 设备状态与是否附带设备字段分开记录：未到提交阶段时没有后者。
+  if (Object.hasOwn(deviceStates, result.deviceState)) event.deviceState = result.deviceState
+  if (typeof result.deviceAttached === 'boolean') event.deviceAttached = result.deviceAttached
+  if (Number.isSafeInteger(result.elapsed)) event.elapsed = result.elapsed
   incident.count++
   incident.events = incident.events.filter(e => e.at > historyStart())
   incident.events.push(event)
