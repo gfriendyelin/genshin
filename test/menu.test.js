@@ -14,7 +14,7 @@ test('内置分类与全部条目的编号、开关和字段可回读', () => {
   assert.deepEqual(editMenu(cfg, cfg), cfg)
   assert.equal(builtins.size, 18)
   const rows = [...builtins.keys()].flatMap(id => cfg['items' + id])
-  assert.equal(rows.length, 172)
+  assert.equal(rows.length, 182)
   assert.equal(new Set(rows.map(r => r.id)).size, rows.length)
   const fields = menuSchemas().filter(s => s.field?.startsWith('menu.'))
   assert.deepEqual(fields.map(x => x.field.slice(5)).sort(), [...Object.keys(cfg), 'revision', 'reset'].sort())

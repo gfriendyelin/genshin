@@ -41,8 +41,8 @@
               <tr>
                 <td>{{forum.name}}</td>
                 <td><div class="status-icon status-{{forum.status}}">{{if forum.status === 'failed'}}<div class="error-icon">✗</div>{{else}}<div class="check-icon">✓</div>{{/if}}</div>{{forum.statusText}}</td>
-                <td>{{forum.detail}}{{if forum.note}}<div class="note">{{forum.note}}</div>{{/if}}</td>
-                <td>{{forum.vote}} / {{account.voteTarget}}</td>
+                <td>{{forum.detailText}}{{if forum.note}}<div class="note">{{forum.note}}</div>{{/if}}</td>
+                <td>{{forum.voteText}}</td>
               </tr>
               {{/each}}
             </tbody>
