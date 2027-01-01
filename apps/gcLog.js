@@ -40,12 +40,12 @@ export class gcLog extends plugin {
           fnc: "helpPort"
         },
         {
-          reg: "^#?(?:(?:原神|星铁)?(?:抽卡|抽奖|角色|武器|集录|常驻|up|新手|光锥)|星铁(?:角色|光锥|武器)联动)池*统计$",
+          reg: "^#?(原神|星铁)?(抽卡|抽奖|角色|武器|集录|常驻|up|新手|光锥)池*统计$",
           fnc: "logCount"
         },
         {
           // #设置全量更新抽卡记录
-          reg: /^#?设置全量(更新|获取)(抽卡|祈愿)记录\s*(开|关|on|off)?$/,
+          reg: "^#?设置全量(更新|获取)(抽卡|祈愿)记录\s*(开|关|on|off)?$",
           fnc: "setFetchFullLog"
         },
       ]
@@ -54,13 +54,26 @@ export class gcLog extends plugin {
     this.androidUrl = "https://docs.qq.com/doc/DUWpYaXlvSklmVXlX"
     Object.defineProperty(this, "button", {
       get() {
-        const prefix = this.e?.isSr ? "*" : "#"
-        const pools = this.e?.isSr
-          ? ["角色", "光锥", "角色联动", "光锥联动", "常驻", "新手"]
-          : ["角色", "武器", "集录", "常驻", "新手"]
-        return segment.button(...pools.map(pool => ["记录", "统计"].map(action => ({
-          text: pool + action, callback: prefix + pool + action
-        }))))
+        this.prefix = this.e?.isSr ? "*" : "#"
+        return segment.button([
+          { text: "角色记录", callback: `${this.prefix}角色记录` },
+          { text: "角色统计", callback: `${this.prefix}角色统计` },
+        ], [
+          { text: "武器记录", callback: `${this.prefix}武器记录` },
+          { text: "武器统计", callback: `${this.prefix}武器统计` },
+        ], [
+          { text: "角色联动记录", callback: `${this.prefix}角色联动记录` },
+          { text: "角色联动统计", callback: `${this.prefix}角色联动统计` },
+        ], [
+          { text: "武器联动记录", callback: `${this.prefix}武器联动记录` },
+          { text: "武器联动统计", callback: `${this.prefix}武器联动统计` },
+        ], [
+          { text: "集录记录", callback: `${this.prefix}集录记录` },
+          { text: "集录统计", callback: `${this.prefix}集录统计` },
+        ], [
+          { text: "常驻记录", callback: `${this.prefix}常驻记录` },
+          { text: "常驻统计", callback: `${this.prefix}常驻统计` },
+        ])
       }
     })
   }

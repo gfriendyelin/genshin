@@ -3,7 +3,6 @@ import common from '../../../lib/common/common.js'
 import BBsSign from '../model/bbsSign.js'
 import MysSign from '../model/sign.js'
 import Cfg from '../model/Cfg.js'
-import { bbsPlan, bbsSettings } from '../model/BbsSettings.js'
 import { isSignWhitelistGroup } from '../model/SignTaskNotice.js'
 import moment from 'moment'
 
@@ -31,16 +30,13 @@ export class sign extends plugin {
                     fnc: 'sign',
                 },
                 {
-                    reg: /^#?(社区签到设置|设置社区签到(?:米币|经验))$/,
-                    fnc: 'bbsPreferences'
-                },
-                {
-                    reg: `^#?(?:${command.bbssign}|社区打卡)$`,
+                    reg: `^#?${command.bbssign}$`,
                     fnc: 'bbsSign',
                 }
             ]
         })
         this.config = Cfg.getConfig('config')
+        this.white = Cfg.getConfig('white')
         this.task = [
             {
                 cron: this.config.signTime,
@@ -50,8 +46,7 @@ export class sign extends plugin {
             {
                 cron: this.config.bbsSignTime,
                 name: '米游社社区签到任务',
-                // 缓存插件实例可能还带着旧消息，定时任务不能因此被当成手动任务。
-                fnc: () => new BBsSign().bbsTask(false)
+                fnc: () => this.bbsTask()
             }
         ]
     }
@@ -72,35 +67,10 @@ export class sign extends plugin {
         return
     }
 
-    async bbsPreferences(e) {
-        if (e.user_id == null) return
-        const white = Cfg.getConfig('white')
-        const mode = e.msg.match(/设置社区签到(米币|经验)$/)?.[1]
-        if (mode) {
-            // 仅允许切换发送者本人，不更改批量任务的白名单和推送目标。
-            const ids = Array.isArray(white.exQQ) ? white.exQQ : []
-            white.exQQ = ids.filter(id => String(id) !== String(e.user_id))
-            if (mode === '经验') white.exQQ.push(String(e.user_id))
-            Cfg.setConfig('white', white)
-        }
-        const settings = bbsSettings(Cfg.getConfig('config'))
-        const plan = bbsPlan(settings, white, e.user_id)
-        const lines = [
-            `社区签到${mode ? '已切换' : '设置'}：${plan.experience ? '米币＋经验' : '米币'}模式`,
-            plan.reason || `打卡板块：${plan.forums.map(f => f.name).join('、')}`
-        ]
-        if (!plan.reason) {
-            lines.push(plan.posts ? `每板块浏览 ${plan.posts} 帖，${plan.votes ? `每帖点赞 ${plan.votes} 次` : '不点赞'}` : '仅打卡，不浏览、不点赞')
-            if (!settings.bbsCoinLimit) lines.push('当前两种模式均签全部已选板块。')
-        }
-        lines.push('切换模式不自动报名签到，实际奖励以米游社为准。')
-        return e.reply(lines.join('\n'), false, { at: true })
-    }
-
     async bbsSign(e) {
         if (!await this.checkwhite(e)) return
         const start = moment().unix()
-        const name = e.msg?.replace(/(米游社|mys|社区|签到|打卡|#)/g, '')
+        const name = e.msg?.replace(/(米游社|mys|社区|签到|#)/g, '')
         const list = await BBsSign.bbsSign(e, name)
         if (!list) return
         const duration = Cfg.countTime(moment().unix() - start) || '0秒'
@@ -116,9 +86,8 @@ export class sign extends plugin {
 
     async checkwhite(e) {
         if (e.isMaster) return true
-        if (!Cfg.getConfig('config').whiteSign) return true
-        const groups = Cfg.getConfig('white').Group
-        if (Array.isArray(groups) && groups.length > 0 && !isSignWhitelistGroup(groups, e)) {
+        if (this.config.whiteSign && Array.isArray(this.white.Group) && this.white.Group.length > 0 &&
+            !isSignWhitelistGroup(this.white.Group, e)) {
             try {
                 await e.reply('本群不可签到')
             } catch (error) {

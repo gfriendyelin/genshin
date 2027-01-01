@@ -16,6 +16,7 @@
   {{/if}}
 </div>
 {{each pool val}}
+{{if val.roleNum > 0}}
 <div class="pool_box">
   <div class="title_box">
     <div class="name_box">
@@ -27,7 +28,6 @@
     {{/if}}
   </div>
   <div class="list_box">
-    {{if !val.roleNum}}<span>暂无可展示的四、五星记录</span>{{/if}}
     {{each val.role v}}
     <div class="item">
       <div class="bg{{v.rank_type}}"></div>
@@ -37,6 +37,7 @@
     {{/each}}
   </div>
 </div>
+{{/if}}
 {{/each}}
 {{if isGroup }}
 <div class="hasMore">*完整数据请私聊查看</div>

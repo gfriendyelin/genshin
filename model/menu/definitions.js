@@ -6,7 +6,7 @@ export const icons = ['user', 'calendar', 'flower', 'sword', 'star', 'gift', 'co
 export const builtins = new Map(pages.map(p => [p.id, p]))
 export const features = {
   none: '不关联', Note: '体力查询', 'Note+NoteTask': '体力推送', myspanel: '米游社面板', challenge: '星铁挑战',
-  AutoSign: '游戏自动签到', bbsCheckIn: '社区打卡', AutobbsSign: '社区自动签到', autoExchangeEnable: '自动兑换',
+  AutoSign: '游戏自动签到', AutobbsSign: '社区自动签到', autoExchangeEnable: '自动兑换',
   news: '本群资讯推送', announce: '本群公告推送', activity: '本群到期预警'
 }
 export const prefixes = { gs: ['#', '原神'], sr: ['*', '星铁'], zzz: ['%', '绝区零'], pet: ['，', '星布谷地'], bh3: ['！', '崩三'] }
@@ -86,10 +86,6 @@ export function menuIndex (cfg) {
   for (const p of cfg.categories) {
     const base = builtins.get(p.id)
     for (const name of [p.id, p.title, base?.title, base?.key, ...(base?.aliases || []), ...parts(p.aliases)]) add(name, p.id)
-  }
-  // 新增的快捷叫法不抢占旧配置中的自定义分类和别名。
-  for (const p of cfg.categories) {
-    for (const name of builtins.get(p.id)?.shortcuts || []) if (!index.has(normalize(name))) add(name, p.id)
   }
   return index
 }

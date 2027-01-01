@@ -40,8 +40,11 @@ try {
         if (!(i in data)) isNew = false
 
       if (!isNew) {
-        // 新增社区设置时只补缺项，不能把已有的扩展配置或白名单一并丢掉。
-        Cfg.setConfig(type, { ...defdata, ...data })
+        for (let i in defdata)
+          if (i in data)
+            defdata[i] = data[i]
+
+        Cfg.setConfig(type, defdata)
       }
     }
   }

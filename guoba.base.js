@@ -5,7 +5,7 @@ import { menuStore } from './model/menu/store.js'
 import { MenuError } from './model/menu/settings.js'
 import _ from 'lodash'
 import { exchangeLimits, exchangeLimitValue, exchangePolicy } from './model/AutoExchangePolicy.js'
-import { bbsSettings, forumOptions, validateBbsFields } from './model/BbsSettings.js'
+import { bbsCount, bbsForumIds, bbsSettings, forumOptions, oldSwitches } from './model/BbsSettings.js'
 
 function exchangeLimitSchemas () {
   return Object.entries(exchangeLimits).map(([key, { label, help, defaultValue, min, max }]) => {
@@ -489,50 +489,30 @@ export function supportGuoba() {
           label: '社区签到设置'
         },
         {
-          field: 'config.bbsCheckIn', label: '社区打卡总开关', component: 'Switch',
-          bottomHelpMessage: '控制个人打卡、主人批量任务和定时任务。关闭后也不会浏览或点赞，不影响游戏签到和米币查询。'
+          field: 'config.AutobbsSign',
+          label: '社区自动签到',
+          bottomHelpMessage: '是否开启每日社区自动签到',
+          component: 'Switch',
         },
         {
           field: 'config.bbsForums', label: '社区签到板块', component: 'Select',
-          componentProps: { mode: 'multiple', options: forumOptions, allowClear: true, placeholder: '空列表不打卡' },
-          bottomHelpMessage: '按选择顺序执行，可多选。清空后不执行；单独点名未选板块也不会改签其他板块。'
-        },
-        {
-          field: 'config.bbsCoinLimit', label: '米币模式板块数', component: 'InputNumber', required: true,
-          componentProps: { min: 0, max: forumOptions.length, precision: 0 },
-          bottomHelpMessage: '0 为全部已选板块（兼容旧版）。填 N 时，米币模式的全部签到和批量任务只签前 N 个；指定单板块不受数量限制。'
-        },
-        {
-          field: 'white.exQQ', label: '米币＋经验模式 QQ', component: 'GTags',
-          componentProps: { allowAdd: true, allowDel: true },
-          bottomHelpMessage: '这些用户不受米币模式数量限制，仍只签已选板块。用户可发送 #设置社区签到经验 或 #设置社区签到米币 切换。此项不授予自动签到资格。'
-        },
-        {
-          field: 'config.bbsBrowse', label: '打卡后浏览帖子', component: 'Switch',
-          bottomHelpMessage: '只想打卡请关闭此项，关闭浏览会同时跳过点赞。已完成板块当天不会重复互动。'
+          componentProps: { mode: 'multiple', options: forumOptions, allowClear: true, placeholder: '不打卡' },
+          bottomHelpMessage: '手动和自动签到都只签所选板块。默认全选，清空后不打卡。'
         },
         {
           field: 'config.bbsBrowseCount', label: '每板块浏览帖数', component: 'InputNumber', required: true,
-          componentProps: { min: 0, max: 2, precision: 0 }, bottomHelpMessage: '0～2 个不同帖子，填 0 不浏览、不点赞。'
-        },
-        {
-          field: 'config.bbsVote', label: '浏览后点赞', component: 'Switch',
-          bottomHelpMessage: '关闭后仅浏览，不发送点赞请求。'
+          componentProps: { min: 0, max: 2, precision: 0 },
+          bottomHelpMessage: '默认 2 帖。填 0 仅打卡，不浏览也不点赞。'
         },
         {
           field: 'config.bbsVoteCount', label: '每帖点赞次数', component: 'InputNumber', required: true,
-          componentProps: { min: 0, max: 5, precision: 0 }, bottomHelpMessage: '0～5 次，仅对浏览成功的帖子执行，填 0 不点赞。次数不等于实际奖励。'
-        },
-        {
-          field: 'config.AutobbsSign',
-          label: '社区自动签到',
-          bottomHelpMessage: '仅控制定时任务，不会禁用手动打卡。另需开启社区打卡总开关并选择板块。',
-          component: 'Switch',
+          componentProps: { min: 0, max: 5, precision: 0 },
+          bottomHelpMessage: '仅对浏览成功的帖子执行，默认 5 次，填 0 不点赞。'
         },
         {
           field: 'config.bbsSignTime',
           label: '社区签到cron',
-          bottomHelpMessage: '按云崽服务器时间。例如 0 30 8 * * ? 表示每天 08:30。修改时间后需重启云崽，其他打卡设置在下次启动任务时生效。',
+          bottomHelpMessage: '社区自动签到定时表达式，不会写可以百度"cron定时表达式"',
           component: 'Input',
           required: true,
           componentProps: {
@@ -571,16 +551,6 @@ export function supportGuoba() {
           label: '自动删除sk',
           bottomHelpMessage: '是否开启自动删除sk',
           component: 'Switch',
-        },
-        {
-          field: 'white.bbsQQ', label: '社区签到 QQ 白名单', component: 'GTags',
-          bottomHelpMessage: '限制社区批量任务参与账号。也可用 #社区签到添加白名单 123456 维护；群限制见白名单设置。',
-          componentProps: { allowAdd: true, allowDel: true }
-        },
-        {
-          field: 'white.bbsPush', label: '社区签到推送', component: 'Select',
-          bottomHelpMessage: '接收社区自动签到任务通知的群。',
-          componentProps: { allowAdd: true, allowDel: true, mode: 'multiple', options: groupList }
         },
         {
           component: 'SOFT_GROUP_BEGIN',
@@ -772,6 +742,26 @@ export function supportGuoba() {
           },
         },
         {
+          field: 'white.bbsQQ',
+          label: '社区签到QQ白名单',
+          bottomHelpMessage: '仅这些QQ参与社区自动签到；留空则不限制。也可用 #签到添加白名单社区+QQ 命令维护',
+          component: 'GTags',
+          componentProps: {
+            allowAdd: true,
+            allowDel: true,
+          },
+        },
+        {
+          field: 'white.exQQ',
+          label: '社区签到米币+经验QQ',
+          bottomHelpMessage: '名单内QQ使用「米币+经验」签到模式，其余QQ为「米币」模式；也可用 #社区签到设置 命令维护',
+          component: 'GTags',
+          componentProps: {
+            allowAdd: true,
+            allowDel: true,
+          },
+        },
+        {
           field: 'white.Group',
           label: '签到白名单群',
           bottomHelpMessage: '只让这些群可用签到',
@@ -794,20 +784,33 @@ export function supportGuoba() {
             mode: 'multiple',
             options: groupList
           }
+        },
+        {
+          field: 'white.bbsPush',
+          label: '社区签到推送',
+          bottomHelpMessage: '社区自动签到消息推送至群',
+          component: 'Select',
+          componentProps: {
+            allowAdd: true,
+            allowDel: true,
+            mode: 'multiple',
+            options: groupList
+          }
         }
       ],
       // 获取配置数据方法（用于前端填充显示数据）
       getConfigData() {
         const config = getGenshinConfig()
-        Object.assign(config, exchangePolicy(config), bbsSettings(config))
+        Object.assign(config, exchangePolicy(config))
         return {
           api: Cfg.getConfig('api'),
-          white: { exQQ: [], ...Cfg.getConfig('white') },
+          white: Cfg.getConfig('white'),
           config: {
             autoExchangeVerifyRole: true, autoExchangeRefreshCk: true,
             autoExchangeNotifyFailure: true, autoExchangeDebug: false,
             autoExchangeMaxAttempts: 3, autoExchangeRetryIntervals: '5,10',
             ...config,
+            ...bbsSettings(config),
             autoExchangeInterval: Math.max(6000, Number(config.autoExchangeInterval) || 6000)
           },
           menu: menuStore.form(),
@@ -832,8 +835,17 @@ export function supportGuoba() {
         if (menu.reset === 'all') fields.set('config.menuTheme', 'sigewinne')
         const theme = fields.get('config.menuTheme')
         if (fields.has('config.menuTheme') && !['sigewinne', 'klee', '希格雯', '可莉'].includes(theme)) return Result.error('请选择有效的菜单背景')
-        const bbsError = validateBbsFields(fields)
-        if (bbsError) return Result.error(bbsError)
+        if (fields.has('config.bbsForums')) {
+          const ids = bbsForumIds(fields.get('config.bbsForums'))
+          if (!ids) return Result.error('社区签到板块无效')
+          fields.set('config.bbsForums', ids)
+        }
+        for (const [key, max, label] of [['config.bbsBrowseCount', 2, '浏览帖数'], ['config.bbsVoteCount', 5, '点赞次数']]) {
+          if (!fields.has(key)) continue
+          const value = bbsCount(fields.get(key), max)
+          if (value === undefined) return Result.error(`${label}应为 0～${max} 的整数`)
+          fields.set(key, value)
+        }
         // 全部校验通过后才能保存；防止一张表中前几项已经落盘，后面的退避参数才报错。
         for (const [key, spec] of Object.entries(exchangeLimits)) {
           const name = `config.${key}`
@@ -849,25 +861,17 @@ export function supportGuoba() {
           console.error('[genshin菜单] 保存失败', err)
           return Result.error('帮助菜单保存失败，请检查配置目录权限和剩余空间。')
         }
-        // 先同步扩展项（可能同时更新旧版 config.yaml），再读取普通设置的最新快照。
-        for (const [key, value] of fields) {
-          if (key.startsWith('config.') && saveExtra(key.slice(7), value)) fields.delete(key)
-        }
-        // 普通设置每组只写一次，避免总开关和板块列表逐项保存时读到中间状态。
-        const pending = new Map()
-        let restart = false
         for (const [key, value] of fields) {
           const [group, field] = key.split('.')
-          if (!pending.has(group)) pending.set(group, { config: Cfg.getConfig(group), changed: false })
-          const entry = pending.get(group)
-          const config = entry.config
-          if (_.isEqual(config[field], value)) continue
-          if (key === 'config.bbsSignTime') restart = true
+          if (group === 'config' && saveExtra(field, value)) continue
+          const config = Cfg.getConfig(group)
+          // 仅在保存对应设置时解除旧开关的覆盖，避免重新选中后仍不生效。
+          if (group === 'config' && Object.hasOwn(oldSwitches, field) && config[oldSwitches[field]] === false) delete config[oldSwitches[field]]
+          else if (_.isEqual(config[field], value)) continue
           config[field] = value
-          entry.changed = true
+          Cfg.setConfig(group, config)
         }
-        for (const [group, entry] of pending) if (entry.changed) Cfg.setConfig(group, entry.config)
-        return Result.ok({}, restart ? '保存成功，请重启云崽使新的社区签到时间生效。' : '保存成功~')
+        return Result.ok({}, '保存成功~')
       },
     },
   }

@@ -1,7 +1,6 @@
 import { access, builtins, byOrder, menuIndex, prefixes } from './definitions.js'
 import { restoreMenu } from './settings.js'
 import { pathPart, router, themes } from './routing.js'
-import { bbsSettings } from '../BbsSettings.js'
 
 export function compileMenu (cfg) {
   const index = menuIndex(cfg)
@@ -140,9 +139,6 @@ export function buildMenu (event, config = {}, menu = original) {
   const { cfg, byId, root, levels, rows, parse } = menu
   const route = parse(String(event.msg || ''))
   if (!route) return null
-  const bbs = bbsSettings(config)
-  const bbsCheckIn = bbs.bbsCheckIn && bbs.bbsForums.length > 0
-  config = { ...config, bbsCheckIn, AutobbsSign: bbsCheckIn && config.AutobbsSign }
   const admin = event.isGroup && (event.member?.is_admin === true || event.member?.is_owner === true || ['admin', 'owner'].includes(event.sender?.role))
   const role = event.isMaster === true ? 2 : admin ? 1 : 0
   const canView = id => levels.get(id) <= role

@@ -80,10 +80,7 @@ export default class LogCount extends base {
 
     /** 统计计算记录 */
     let data = this.analyseHistory()
-    if (!data) {
-      await this.e.reply(`暂无${this.typeName}池可统计的记录，请先更新或导入记录`)
-      return false
-    }
+    if (!data) return false
 
     return {
       quality: 80,
@@ -159,11 +156,10 @@ export default class LogCount extends base {
       return this.uid
     }
 
-    /** 没有当前存档时按所查卡池选最近的 UID，星铁和单池导入没有 301.json。 */
+    /** 拿修改时间最后的uid */
     let uidArr = []
     for (let uid of logs) {
-      if (!/^\d+$/.test(uid)) continue
-      let json = `${this.path}${uid}/${this.type}.json`
+      let json = `${this.path}${uid}/301.json`
       if (!fs.existsSync(json)) {
         continue
       }
@@ -188,13 +184,14 @@ export default class LogCount extends base {
   }
 
   getPoolCfg () {
-    const poolCfg = gsCfg.getdefSet('pool', this.type) || []
-    // 星铁联动池的结束时间留空。不要修改 gsCfg 共享的配置对象。
-    return poolCfg.map(v => ({
-      ...v,
-      start: moment(v.from, 'YYYY-MM-DD HH:mm:ss').unix(),
-      end: v.to ? moment(v.to, 'YYYY-MM-DD HH:mm:ss').unix() : Infinity
-    }))
+    let poolCfg = gsCfg.getdefSet('pool', this.type)
+
+    poolCfg.forEach(v => {
+      v.start = moment(v.from, 'YYYY-MM-DD HH:mm:ss').format('X')
+      v.end = moment(v.to, 'YYYY-MM-DD HH:mm:ss').format('X')
+    })
+
+    return poolCfg
   }
 
   /** 统计计算记录 */
@@ -204,7 +201,7 @@ export default class LogCount extends base {
 
     all = all.reverse()
 
-    const poolCfg = this.getPoolCfg().reverse()
+    let poolCfg = [...this.getPoolCfg()].reverse()
 
     let sortName
     if (this.type == 301) {
@@ -214,28 +211,68 @@ export default class LogCount extends base {
     }
 
     let pool = {}
+    let fiveNum = 0
+    let fourNum = 0
 
     for (let row of all) {
-      if (!row?.time) continue
-      const date = moment(row.time)
-      if (!date.isValid()) continue
-      const time = date.unix()
-      const period = poolCfg.find(v => time >= v.start && time <= v.end)
-      // 本地卡池表可能落后于存档。未收录的日期按月展示，不丢抽数也不猜 UP 角色。
-      const key = period?.start ?? `month:${date.format('YYYY-MM')}`
-      const entry = pool[key] ??= period ? {
-        count: 0, list: [], name: period.name, five: period.five,
-        start: moment.unix(period.start).format('YYYY-MM-DD'),
-        end: period.to ? moment.unix(period.end).format('YYYY-MM-DD') : '未定'
-      } : {
-        count: 0, list: [], five: [`${date.format('YYYY-MM')} · 未收录卡池`],
-        start: date.format('YYYY-MM-01'), end: date.clone().endOf('month').format('YYYY-MM-DD')
+      // 判断属于卡池
+      let time = moment(row.time).format('X')
+
+      /* eslint-disable no-labels */
+      b: for (let i in poolCfg) {
+        if (time >= poolCfg[i].start && time <= poolCfg[i].end) {
+          if (!pool[poolCfg[i].start]) {
+            pool[poolCfg[i].start] = {
+              count: 1,
+              list: [],
+              name: poolCfg[i].name,
+              five: poolCfg[i].five,
+              start: moment(poolCfg[i].from, 'YYYY-MM-DD HH:mm:ss').format('YYYY-MM-DD'),
+              end: moment(poolCfg[i].to, 'YYYY-MM-DD HH:mm:ss').format('YYYY-MM-DD')
+            }
+          } else {
+            pool[poolCfg[i].start].count++
+          }
+          if (row.rank_type == 5) {
+            if (row.name != '未知') {
+              pool[poolCfg[i].start].list.push({
+                name: row.name,
+                icon: GachaLog.getIcon(row.name, row.item_type, game),
+                rank_type: row.rank_type,
+                item_type: row.item_type,
+                time,
+                num: fiveNum + 1
+              })
+            }
+            fiveNum = 0
+            fourNum++
+          } else if (row.rank_type == 4) {
+            pool[poolCfg[i].start].list.push({
+              name: row.name,
+              icon: GachaLog.getIcon(row.name, row.item_type, game),
+              rank_type: row.rank_type,
+              item_type: row.item_type,
+              time,
+              num: fourNum + 1
+            })
+            fourNum = 0
+            fiveNum++
+          } else {
+            fiveNum++
+            fourNum++
+          }
+          break b
+        } else {
+          delete poolCfg[i]
+        }
       }
-      entry.count++
-      if (row.rank_type == 4 || (row.rank_type == 5 && row.name !== '未知')) entry.list.push(row)
     }
 
-    pool = Object.values(pool).sort((a, b) => b.start.localeCompare(a.start))
+    let tmp = []
+    for (let i in pool) {
+      tmp.push(pool[i])
+    }
+    pool = tmp.reverse()
 
     if (pool.length <= 0) {
       return false
@@ -245,7 +282,7 @@ export default class LogCount extends base {
     let res = []
     for (let i in pool) {
       line++
-      pool[i].role = Object.create(null)
+      pool[i].role = {}
 
       pool[i].five = pool[i].five
         .map((v) => sortName[v] ?? v)
